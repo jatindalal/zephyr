@@ -225,7 +225,7 @@ fn call_tool(store: &Store, params: &Value) -> ToolResult {
             let mut filter = NoteFilter {
                 query,
                 tag: optional_str(&arguments, "tag")?.map(str::to_owned),
-                notebook_id: None,
+                ..Default::default()
             };
             if let Some(notebook) =
                 optional_str(&arguments, "notebook")?.filter(|n| !n.trim().is_empty())

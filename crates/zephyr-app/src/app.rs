@@ -1,15 +1,20 @@
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{Local, NaiveDate};
 use gpui::{
-    AnyElement, AnyWindowHandle, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
-    FontWeight, IntoElement, ParentElement, Render, ScrollHandle, Styled, Subscription, Window,
-    actions, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, AppContext as _, ClickEvent, Context, CursorStyle, Entity,
+    FocusHandle, FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Render, ScrollHandle, Styled, Subscription, Window, actions, div,
+    prelude::*, px, rgba,
 };
 use zephyr_core::{NoteFilter, NoteSummary, Notebook, Store, Tag};
 
 use crate::config::{Config, ViewMode};
 use crate::markdown::render_markdown;
-use crate::text_editor::{TextEditor, TextEditorEvent, TextMode, VimKeymap, VimMode};
+use crate::text_editor::{
+    Escape as EditorEscape, TextEditor, TextEditorEvent, TextMode, VimKeymap, VimMode,
+};
 use crate::theme::{Palette, ThemeState};
 
 actions!(
@@ -31,11 +36,16 @@ actions!(
         ListNew,
         ListDelete,
         ListBack,
+        OpenSettings,
+        RandomNote,
     ]
 );
 
 pub struct ZephyrApp {
     store: Store,
+    config: Config,
+    config_path: PathBuf,
+    vim_keymap: VimKeymap,
     notes: Vec<NoteSummary>,
     notebooks: Vec<Notebook>,
     tags: Vec<Tag>,
@@ -55,6 +65,10 @@ pub struct ZephyrApp {
     theme_index: usize,
     palette: Palette,
     notes_scroll: ScrollHandle,
+    settings_open: bool,
+    sidebar_width: f32,
+    sidebar_drag: Option<(gpui::Pixels, gpui::Pixels)>,
+    compact_show_list: bool,
     focus_handle: FocusHandle,
     list_focus: FocusHandle,
     window_handle: AnyWindowHandle,
@@ -63,17 +77,21 @@ pub struct ZephyrApp {
 }
 
 impl ZephyrApp {
-    pub fn new(store: Store, config: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let vim_keymap = config
-            .vim
-            .enabled
-            .then(|| VimKeymap::from_config(&config.vim.keys));
+    pub fn new(
+        store: Store,
+        config: Config,
+        config_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let vim_keymap = VimKeymap::from_config(&config.vim.keys);
+        let vim_for_editors = config.vim.enabled.then(|| vim_keymap.clone());
         let title_editor = cx.new(|cx| {
             TextEditor::new(
                 TextMode::SingleLine,
                 "Untitled",
                 "title-editor",
-                vim_keymap.clone(),
+                vim_for_editors.clone(),
                 cx,
             )
         });
@@ -82,14 +100,14 @@ impl ZephyrApp {
                 TextMode::MultiLine,
                 "Start writing in markdown…",
                 "body-editor",
-                vim_keymap,
+                vim_for_editors,
                 cx,
             )
         });
         let search_editor = cx.new(|cx| {
             TextEditor::new(
                 TextMode::SingleLine,
-                "Search notes",
+                "Search notes (tag: date:)",
                 "search-editor",
                 None,
                 cx,
@@ -222,9 +240,17 @@ impl ZephyrApp {
         let selected_id = notes.first().map(|note| note.id.clone());
         let last_revision = store.external_revision().unwrap_or(0);
         let view_mode = config.view;
+        let sidebar_width = if config.sidebar_width.is_finite() {
+            config.sidebar_width.clamp(200.0, 560.0)
+        } else {
+            300.0
+        };
 
         let mut app = Self {
             store,
+            config,
+            config_path,
+            vim_keymap,
             notes,
             notebooks,
             tags,
@@ -244,6 +270,10 @@ impl ZephyrApp {
             theme_index,
             palette,
             notes_scroll: ScrollHandle::new(),
+            settings_open: false,
+            sidebar_width,
+            sidebar_drag: None,
+            compact_show_list: false,
             focus_handle: cx.focus_handle(),
             list_focus: cx.focus_handle(),
             window_handle: window.window_handle(),
@@ -314,15 +344,25 @@ impl ZephyrApp {
 
     fn reload_notes(&mut self, cx: &mut Context<Self>) {
         let query = self.search_editor.read(cx).content().to_string();
-        let filter = NoteFilter {
-            query: Some(query),
-            notebook_id: self.selected_notebook.clone(),
-            tag: self.selected_tag.clone(),
+        let filter = build_filter(
+            &query,
+            self.selected_notebook.clone(),
+            self.selected_tag.clone(),
+            &self.notebooks,
+        );
+        self.notes = match filter {
+            Some(filter) => self.store.query_notes(&filter).unwrap_or_default(),
+            None => Vec::new(),
         };
-        self.notes = self.store.query_notes(&filter).unwrap_or_default();
         self.notebooks = self.store.list_notebooks().unwrap_or_default();
         self.tags = self.store.list_tags().unwrap_or_default();
         cx.notify();
+    }
+
+    fn reveal_editor_in_compact(&mut self, window: &Window) {
+        if window.viewport_size().width < px(820.) {
+            self.compact_show_list = false;
+        }
     }
 
     fn refresh_current_meta(&mut self, cx: &mut Context<Self>) {
@@ -359,6 +399,7 @@ impl ZephyrApp {
             self.selected_id = Some(id.to_owned());
             self.load_current_note(window, cx);
         }
+        self.reveal_editor_in_compact(window);
         let focus = self.body_editor.read(cx).handle();
         window.focus(&focus, cx);
         cx.notify();
@@ -380,9 +421,13 @@ impl ZephyrApp {
             self.load_current_note(window, cx);
         }
         if focus_body {
+            self.reveal_editor_in_compact(window);
             let focus = self.body_editor.read(cx).handle();
             window.focus(&focus, cx);
         } else {
+            if window.viewport_size().width < px(820.) {
+                self.compact_show_list = true;
+            }
             window.focus(&self.list_focus, cx);
         }
         self.notes_scroll.scroll_to_item(index);
@@ -420,6 +465,7 @@ impl ZephyrApp {
                     self.title_editor
                         .update(cx, |editor, cx| editor.set_vim_mode(VimMode::Insert, cx));
                 }
+                self.reveal_editor_in_compact(window);
                 let focus = self.title_editor.read(cx).handle();
                 window.focus(&focus, cx);
             }
@@ -439,12 +485,22 @@ impl ZephyrApp {
         self.reload_notes(cx);
         self.selected_id = self.notes.first().map(|note| note.id.clone());
         self.load_current_note(window, cx);
+        let compact = window.viewport_size().width < px(820.);
         if focus_list && !self.notes.is_empty() {
+            if compact {
+                self.compact_show_list = true;
+            }
             window.focus(&self.list_focus, cx);
         } else if self.selected_id.is_some() {
+            if compact {
+                self.compact_show_list = false;
+            }
             let focus = self.body_editor.read(cx).handle();
             window.focus(&focus, cx);
         } else {
+            if compact {
+                self.compact_show_list = true;
+            }
             let focus = self.focus_handle.clone();
             window.focus(&focus, cx);
         }
@@ -590,18 +646,116 @@ impl ZephyrApp {
         cx.notify();
     }
 
-    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
-        if self.palettes.is_empty() {
+    fn set_default_view(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.view_mode = mode;
+        self.config.view = mode;
+        self.config.save(&self.config_path);
+        cx.notify();
+    }
+
+    fn apply_theme(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.palettes.len() {
             return;
         }
-        let next = (self.theme_index + 1) % self.palettes.len();
-        self.theme_index = next;
-        self.palette = self.palettes[next].1.clone();
+        self.theme_index = index;
+        self.palette = self.palettes[index].1.clone();
+        self.config.theme = self.palettes[index].0.clone();
+        self.config.save(&self.config_path);
         cx.set_global(ThemeState {
             palette: self.palette.clone(),
         });
         cx.refresh_windows();
         cx.notify();
+    }
+
+    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        if self.palettes.is_empty() {
+            return;
+        }
+        let next = (self.theme_index + 1) % self.palettes.len();
+        self.apply_theme(next, cx);
+    }
+
+    fn set_vim_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.vim.enabled = enabled;
+        self.config.save(&self.config_path);
+        let keymap = self.vim_keymap.clone();
+        self.title_editor.update(cx, |editor, cx| {
+            editor.set_vim_enabled(enabled, keymap.clone(), cx)
+        });
+        self.body_editor
+            .update(cx, |editor, cx| editor.set_vim_enabled(enabled, keymap, cx));
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        let focus = if self.selected_id.is_some() && !self.compact_show_list {
+            self.body_editor.read(cx).handle()
+        } else {
+            self.focus_handle.clone()
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn select_random_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notes.is_empty() {
+            return;
+        }
+        let current = self
+            .selected_id
+            .as_ref()
+            .and_then(|id| self.notes.iter().position(|note| &note.id == id));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos() as usize)
+            .unwrap_or(0);
+        let len = self.notes.len();
+        let mut index = nanos % len;
+        if Some(index) == current && len > 1 {
+            index = (index + 1) % len;
+        }
+        self.select_index(index, true, window, cx);
+    }
+
+    fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.compact_show_list = true;
+        window.focus(&self.list_focus, cx);
+        cx.notify();
+    }
+
+    fn on_root_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((start_x, start_width)) = self.sidebar_drag {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let width = (start_width + (event.position.x - start_x)).clamp(px(200.), px(560.));
+                self.sidebar_width = width.as_f32();
+                cx.notify();
+            } else if self.sidebar_drag.take().is_some() {
+                self.config.sidebar_width = self.sidebar_width;
+                self.config.save(&self.config_path);
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_root_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_drag.take().is_some() {
+            self.config.sidebar_width = self.sidebar_width;
+            self.config.save(&self.config_path);
+            cx.notify();
+        }
     }
 
     fn sync_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -660,18 +814,41 @@ impl ZephyrApp {
     }
 
     fn on_focus_list(&mut self, _: &FocusList, window: &mut Window, cx: &mut Context<Self>) {
+        if window.viewport_size().width < px(820.) {
+            self.compact_show_list = true;
+        }
         window.focus(&self.list_focus, cx);
         cx.notify();
     }
 
     fn on_focus_editor(&mut self, _: &FocusEditor, window: &mut Window, cx: &mut Context<Self>) {
         let focus = if self.selected_id.is_some() {
+            if window.viewport_size().width < px(820.) {
+                self.compact_show_list = false;
+            }
+            if self.view_mode == ViewMode::Preview {
+                self.view_mode = ViewMode::Split;
+            }
             self.body_editor.read(cx).handle()
         } else {
             self.focus_handle.clone()
         };
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+    }
+
+    fn on_random_note(&mut self, _: &RandomNote, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_random_note(window, cx);
+    }
+
+    fn on_editor_escape(&mut self, _: &EditorEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.close_settings(window, cx);
+        }
     }
 
     fn on_cycle_view(&mut self, _: &CycleView, _window: &mut Window, cx: &mut Context<Self>) {
@@ -707,6 +884,7 @@ impl ZephyrApp {
 
     fn on_list_open(&mut self, _: &ListOpen, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_id.is_some() {
+            self.reveal_editor_in_compact(window);
             let focus = self.body_editor.read(cx).handle();
             window.focus(&focus, cx);
             cx.notify();
@@ -729,7 +907,12 @@ impl ZephyrApp {
         self.on_focus_editor(&FocusEditor, window, cx);
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(
+        &mut self,
+        compact: bool,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = self.palette.clone();
         let notes = self.notes.clone();
         let selected_id = self.selected_id.clone();
@@ -912,11 +1095,12 @@ impl ZephyrApp {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(300.))
+            .when(compact, |element| element.w_full())
+            .when(!compact, |element| {
+                element.w(px(width)).border_r_1().border_color(p.border)
+            })
             .h_full()
             .bg(p.sidebar)
-            .border_r_1()
-            .border_color(p.border)
             .child(
                 div()
                     .flex()
@@ -1135,16 +1319,39 @@ impl ZephyrApp {
                             )
                             .child(format!("Theme: {theme_name}")),
                     )
-                    .child(div().text_xs().text_color(p.faint).child(if vim_enabled {
-                        "vim on"
-                    } else {
-                        "vim off"
-                    })),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_xs().text_color(p.faint).child(if vim_enabled {
+                                "vim on"
+                            } else {
+                                "vim off"
+                            }))
+                            .child(
+                                div()
+                                    .id("open-settings")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .hover(|style| style.bg(p.hover).text_color(p.text))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.open_settings(window, cx)
+                                    }))
+                                    .child("Settings"),
+                            ),
+                    ),
             )
     }
 
     fn render_editor_pane(
         &mut self,
+        compact: bool,
+        stack_split: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1181,13 +1388,13 @@ impl ZephyrApp {
                 .into_any_element()
         } else {
             let body_text = self.body_editor.read(cx).content().clone();
-            let status_mode = {
+            let status_text = {
                 let body = self.body_editor.read(cx);
                 let title = self.title_editor.read(cx);
                 if body.has_vim() && body.handle().is_focused(window) {
-                    Some(body.vim_mode())
+                    Some(body.vim_status())
                 } else if title.has_vim() && title.handle().is_focused(window) {
-                    Some(title.vim_mode())
+                    Some(title.vim_status())
                 } else {
                     None
                 }
@@ -1297,7 +1504,12 @@ impl ZephyrApp {
 
             let show_editor = self.view_mode != ViewMode::Preview;
             let show_preview = self.view_mode != ViewMode::Editor;
-            let mut content_row = div().flex().flex_1().min_h_0().w_full();
+            let mut content_row = div()
+                .flex()
+                .when(stack_split, |element| element.flex_col())
+                .flex_1()
+                .min_h_0()
+                .w_full();
             if show_editor {
                 content_row = content_row.child(
                     div()
@@ -1306,10 +1518,14 @@ impl ZephyrApp {
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
-                        .when(show_preview, |element| {
+                        .when(show_preview && !stack_split, |element| {
                             element.border_r_1().border_color(p.border)
                         })
-                        .px_5()
+                        .when(show_preview && stack_split, |element| {
+                            element.border_b_1().border_color(p.border)
+                        })
+                        .when(compact, |element| element.px_4())
+                        .when(!compact, |element| element.px_5())
                         .pt_2()
                         .pb_4()
                         .text_size(px(15.))
@@ -1328,10 +1544,42 @@ impl ZephyrApp {
                         .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .px_8()
+                        .when(compact, |element| element.px_5())
+                        .when(!compact, |element| element.px_8())
                         .pt_3()
                         .pb_8()
                         .child(render_markdown(&body_text, &p)),
+                );
+            }
+
+            let mut header = div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap_2()
+                .when(compact, |element| element.pl_3())
+                .when(!compact, |element| element.pl_5())
+                .pr_4()
+                .when(compact, |element| element.pt_3())
+                .when(!compact, |element| element.pt_5())
+                .pb_1();
+            if compact {
+                header = header.child(
+                    div()
+                        .id("back-to-list")
+                        .flex_none()
+                        .mt_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(p.muted)
+                        .hover(|style| style.bg(p.hover).text_color(p.text))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.back_to_list(window, cx)
+                        }))
+                        .child("← Notes"),
                 );
             }
 
@@ -1340,20 +1588,15 @@ impl ZephyrApp {
                 .flex_col()
                 .size_full()
                 .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap_2()
-                        .pl_5()
-                        .pr_4()
-                        .pt_5()
-                        .pb_1()
+                    header
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
-                                .text_size(px(26.))
-                                .line_height(px(34.))
+                                .min_w(px(160.))
+                                .when(compact, |element| element.text_size(px(21.)))
+                                .when(!compact, |element| element.text_size(px(26.)))
+                                .when(compact, |element| element.line_height(px(30.)))
+                                .when(!compact, |element| element.line_height(px(34.)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(self.title_editor.clone()),
@@ -1383,7 +1626,8 @@ impl ZephyrApp {
                         .flex_wrap()
                         .items_center()
                         .gap_2()
-                        .px_5()
+                        .when(compact, |element| element.px_4())
+                        .when(!compact, |element| element.px_5())
                         .pb_2()
                         .text_xs()
                         .text_color(p.muted)
@@ -1418,11 +1662,7 @@ impl ZephyrApp {
                         .border_color(p.border)
                         .text_xs()
                         .text_color(p.muted)
-                        .child(
-                            status_mode
-                                .map(|mode| mode.label().to_owned())
-                                .unwrap_or_default(),
-                        )
+                        .child(status_text.unwrap_or_default())
                         .child(format!("{} notes", self.notes.len())),
                 )
                 .into_any_element()
@@ -1442,9 +1682,17 @@ impl ZephyrApp {
 impl Render for ZephyrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
-        div()
+        let viewport = window.viewport_size();
+        let compact = viewport.width < px(820.);
+        let stack_split = compact || viewport.width < px(1040.);
+
+        let show_sidebar = !compact || self.selected_id.is_none() || self.compact_show_list;
+        let show_editor = !compact || (self.selected_id.is_some() && !self.compact_show_list);
+
+        let mut root = div()
             .id("zephyr-root")
             .track_focus(&self.focus_handle)
+            .relative()
             .on_action(cx.listener(Self::on_new_note))
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_quit))
@@ -1461,12 +1709,355 @@ impl Render for ZephyrApp {
             .on_action(cx.listener(Self::on_list_new))
             .on_action(cx.listener(Self::on_list_delete))
             .on_action(cx.listener(Self::on_list_back))
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_random_note))
+            .on_action(cx.listener(Self::on_editor_escape))
+            .on_mouse_move(cx.listener(Self::on_root_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
             .flex()
             .size_full()
             .bg(p.window)
-            .text_color(p.text)
-            .child(self.render_sidebar(cx))
-            .child(self.render_editor_pane(window, cx))
+            .text_color(p.text);
+
+        if show_sidebar {
+            let width = self.sidebar_width;
+            root = root.child(self.render_sidebar(compact, width, cx));
+            if !compact {
+                root = root.child(
+                    div()
+                        .id("sidebar-resize")
+                        .flex_none()
+                        .w(px(5.))
+                        .h_full()
+                        .cursor(CursorStyle::ResizeColumn)
+                        .when(self.sidebar_drag.is_some(), |element| element.bg(p.accent))
+                        .hover(|style| style.bg(p.accent))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                                this.sidebar_drag =
+                                    Some((event.position.x, px(this.sidebar_width)));
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+        }
+        if show_editor {
+            root = root.child(self.render_editor_pane(compact, stack_split, window, cx));
+        }
+        if self.settings_open {
+            root = root.child(self.render_settings(cx));
+        }
+        root
+    }
+}
+
+impl ZephyrApp {
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette.clone();
+        let theme_names: Vec<String> = self.palettes.iter().map(|(name, _)| name.clone()).collect();
+        let current_theme = self
+            .palettes
+            .get(self.theme_index)
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default();
+        let mut theme_pills: Vec<AnyElement> = Vec::new();
+        for (index, name) in theme_names.into_iter().enumerate() {
+            let active = name.eq_ignore_ascii_case(&current_theme);
+            let label = name.clone();
+            theme_pills.push(
+                div()
+                    .id(format!("settings-theme-{}", name))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .bg(if active { p.selected } else { p.field })
+                    .text_color(if active { p.text } else { p.muted })
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(p.hover).text_color(p.text))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.apply_theme(index, cx)
+                        }),
+                    )
+                    .child(label)
+                    .into_any_element(),
+            );
+        }
+
+        let mut view_pills: Vec<AnyElement> = Vec::new();
+        for mode in [ViewMode::Editor, ViewMode::Split, ViewMode::Preview] {
+            let active = self.config.view == mode;
+            view_pills.push(
+                div()
+                    .id(format!("settings-view-{}", mode.label()))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .bg(if active { p.selected } else { p.field })
+                    .text_color(if active { p.text } else { p.muted })
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(p.hover).text_color(p.text))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.set_default_view(mode, cx)
+                    }))
+                    .child(mode.label())
+                    .into_any_element(),
+            );
+        }
+
+        let vim_enabled = self.body_editor.read(cx).has_vim();
+        let mut vim_pills: Vec<AnyElement> = Vec::new();
+        for (label, enabled) in [("On", true), ("Off", false)] {
+            let active = vim_enabled == enabled;
+            vim_pills.push(
+                div()
+                    .id(format!("settings-vim-{}", label))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .bg(if active { p.selected } else { p.field })
+                    .text_color(if active { p.text } else { p.muted })
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(p.hover).text_color(p.text))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.set_vim_enabled(enabled, cx)
+                    }))
+                    .child(label)
+                    .into_any_element(),
+            );
+        }
+
+        let keys = self.config.keys.clone();
+        let filter_hint = "Search filters: tag:work  notebook:work  date:today | week | month | year | YYYY-MM-DD  after:…  before:…";
+        let nav_hint = format!(
+            "Vim navigation: {} notes list · {} editor · {} / {} previous / next note · {} random note",
+            keys.focus_list,
+            keys.focus_editor,
+            keys.previous_note,
+            keys.next_note,
+            keys.random_note
+        );
+        let config_path = self.config_path.display().to_string();
+
+        div()
+            .id("settings-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_center()
+            .p_4()
+            .bg(rgba(0x00000066))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_settings(window, cx)),
+            )
+            .child(
+                div()
+                    .id("settings-panel")
+                    .w_full()
+                    .max_w(px(460.))
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(p.window)
+                    .border_1()
+                    .border_color(p.border)
+                    .on_mouse_down(MouseButton::Left, |_, _, _| {})
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Settings"),
+                            )
+                            .child(
+                                div()
+                                    .id("close-settings")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(p.accent)
+                                    .text_color(p.on_accent)
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.close_settings(window, cx)
+                                    }))
+                                    .child("Done"),
+                            ),
+                    )
+                    .child(settings_section("Theme", &p, theme_pills))
+                    .child(settings_section("Startup view", &p, view_pills))
+                    .child(settings_section("Vim mode", &p, vim_pills))
+                    .child(div().text_xs().text_color(p.muted).child(filter_hint))
+                    .child(div().text_xs().text_color(p.muted).child(nav_hint))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.faint)
+                            .child(format!("Config: {config_path}")),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn settings_section(label: &str, p: &Palette, children: Vec<AnyElement>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_xs().text_color(p.muted).child(label.to_owned()))
+        .child(div().flex().flex_wrap().gap_2().children(children))
+        .into_any_element()
+}
+
+fn build_filter(
+    raw: &str,
+    sidebar_notebook: Option<String>,
+    sidebar_tag: Option<String>,
+    notebooks: &[Notebook],
+) -> Option<NoteFilter> {
+    let mut filter = NoteFilter {
+        notebook_id: sidebar_notebook,
+        tag: sidebar_tag,
+        ..Default::default()
+    };
+    let mut terms: Vec<String> = Vec::new();
+    for token in raw.split_whitespace() {
+        if let Some(value) = token.strip_prefix("tag:") {
+            if !value.is_empty() {
+                filter.tag = Some(value.to_owned());
+            }
+        } else if let Some(value) = token.strip_prefix("notebook:") {
+            if value.is_empty() {
+                filter.notebook_id = None;
+            } else {
+                let notebook = notebooks
+                    .iter()
+                    .find(|notebook| notebook.name.eq_ignore_ascii_case(value))?;
+                filter.notebook_id = Some(notebook.id.clone());
+            }
+        } else if let Some(spec) = token.strip_prefix("date:") {
+            match date_range(spec) {
+                Some((after, before)) => {
+                    filter.updated_after = after;
+                    filter.updated_before = before;
+                }
+                None => terms.push(token.to_owned()),
+            }
+        } else if let Some(spec) = token.strip_prefix("after:") {
+            match date_point(spec) {
+                Some(point) => filter.updated_after = Some(point),
+                None => terms.push(token.to_owned()),
+            }
+        } else if let Some(spec) = token.strip_prefix("before:") {
+            match date_point(spec) {
+                Some(point) => filter.updated_before = Some(point),
+                None => terms.push(token.to_owned()),
+            }
+        } else {
+            terms.push(token.to_owned());
+        }
+    }
+    let query = terms.join(" ");
+    filter.query = (!query.trim().is_empty()).then_some(query);
+    Some(filter)
+}
+
+fn local_midnight(date: NaiveDate) -> i64 {
+    date.and_hms_opt(0, 0, 0)
+        .and_then(|naive| naive.and_local_timezone(Local).single())
+        .map(|datetime| datetime.timestamp())
+        .unwrap_or_else(|| {
+            date.and_hms_opt(0, 0, 0)
+                .expect("midnight is valid")
+                .and_utc()
+                .timestamp()
+        })
+}
+
+fn date_range(spec: &str) -> Option<(Option<i64>, Option<i64>)> {
+    let today = Local::now().date_naive();
+    match spec.to_ascii_lowercase().as_str() {
+        "today" => Some((
+            Some(local_midnight(today)),
+            Some(local_midnight(today.succ_opt()?)),
+        )),
+        "yesterday" => {
+            let day = today.pred_opt()?;
+            Some((Some(local_midnight(day)), Some(local_midnight(today))))
+        }
+        "week" => Some((Some(Local::now().timestamp() - 7 * 86_400), None)),
+        "month" => Some((Some(Local::now().timestamp() - 30 * 86_400), None)),
+        "year" => Some((Some(Local::now().timestamp() - 365 * 86_400), None)),
+        _ => parse_date_spec(spec),
+    }
+}
+
+fn parse_date_spec(spec: &str) -> Option<(Option<i64>, Option<i64>)> {
+    let parts: Vec<&str> = spec.split('-').collect();
+    match parts.as_slice() {
+        [year] => {
+            let year: i32 = year.parse().ok()?;
+            let start = NaiveDate::from_ymd_opt(year, 1, 1)?;
+            let next = NaiveDate::from_ymd_opt(year + 1, 1, 1)?;
+            Some((Some(local_midnight(start)), Some(local_midnight(next))))
+        }
+        [year, month] => {
+            let year: i32 = year.parse().ok()?;
+            let month: u32 = month.parse().ok()?;
+            let start = NaiveDate::from_ymd_opt(year, month, 1)?;
+            let (next_year, next_month) = if month == 12 {
+                (year + 1, 1)
+            } else {
+                (year, month + 1)
+            };
+            let next = NaiveDate::from_ymd_opt(next_year, next_month, 1)?;
+            Some((Some(local_midnight(start)), Some(local_midnight(next))))
+        }
+        [year, month, day] => {
+            let year: i32 = year.parse().ok()?;
+            let month: u32 = month.parse().ok()?;
+            let day: u32 = day.parse().ok()?;
+            let date = NaiveDate::from_ymd_opt(year, month, day)?;
+            let next = date.succ_opt()?;
+            Some((Some(local_midnight(date)), Some(local_midnight(next))))
+        }
+        _ => None,
+    }
+}
+
+fn date_point(spec: &str) -> Option<i64> {
+    match spec.to_ascii_lowercase().as_str() {
+        "today" => Some(local_midnight(Local::now().date_naive())),
+        "yesterday" => Some(local_midnight(Local::now().date_naive().pred_opt()?)),
+        "week" => Some(Local::now().timestamp() - 7 * 86_400),
+        "month" => Some(Local::now().timestamp() - 30 * 86_400),
+        "year" => Some(Local::now().timestamp() - 365 * 86_400),
+        _ => parse_date_spec(spec).and_then(|(start, _)| start),
     }
 }
 
@@ -1488,7 +2079,50 @@ pub fn relative_time(timestamp: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::relative_time;
+    use super::{build_filter, relative_time};
+
+    #[test]
+    fn search_filters_parse_qualifiers() {
+        let notebook = zephyr_core::Notebook {
+            id: "nb-1".to_owned(),
+            name: "Work".to_owned(),
+            created_at: 0,
+            note_count: 0,
+        };
+        let notebooks = vec![notebook];
+
+        let filter = build_filter(
+            "kite tag:idea notebook:work",
+            Some("sidebar-nb".to_owned()),
+            Some("sidebar-tag".to_owned()),
+            &notebooks,
+        )
+        .unwrap();
+        assert_eq!(filter.query.as_deref(), Some("kite"));
+        assert_eq!(filter.tag.as_deref(), Some("idea"));
+        assert_eq!(filter.notebook_id.as_deref(), Some("nb-1"));
+
+        let filter = build_filter("", None, None, &notebooks).unwrap();
+        assert_eq!(filter.query, None);
+        assert_eq!(filter.tag, None);
+        assert_eq!(filter.notebook_id, None);
+
+        assert!(build_filter("notebook:missing", None, None, &notebooks).is_none());
+
+        let day = build_filter("date:2026-01-15", None, None, &notebooks).unwrap();
+        let after = day.updated_after.unwrap();
+        let before = day.updated_before.unwrap();
+        assert!(before > after);
+        assert_eq!(day.query, None);
+
+        let range =
+            build_filter("after:2026-01-01 before:2026-02-01", None, None, &notebooks).unwrap();
+        assert!(range.updated_after.is_some());
+        assert!(range.updated_before.is_some());
+
+        let literal = build_filter("date:garbage", None, None, &notebooks).unwrap();
+        assert_eq!(literal.query.as_deref(), Some("date:garbage"));
+    }
 
     #[test]
     fn relative_time_is_compact() {

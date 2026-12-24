@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Deserialize;
-use zephyr_core::default_config_path;
+use serde::{Deserialize, Serialize};
 
 use crate::theme::Palette;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewMode {
     #[default]
@@ -33,7 +32,7 @@ impl ViewMode {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     pub theme: String,
@@ -41,6 +40,7 @@ pub struct Config {
     pub vim: VimConfig,
     pub keys: KeysConfig,
     pub themes: BTreeMap<String, ThemeOverrides>,
+    pub sidebar_width: f32,
 }
 
 impl Default for Config {
@@ -51,11 +51,12 @@ impl Default for Config {
             vim: VimConfig::default(),
             keys: KeysConfig::default(),
             themes: BTreeMap::new(),
+            sidebar_width: 300.0,
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct VimConfig {
     pub enabled: bool,
@@ -71,7 +72,7 @@ impl Default for VimConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct KeysConfig {
     pub new_note: String,
@@ -91,6 +92,12 @@ pub struct KeysConfig {
     pub list_new: String,
     pub list_delete: String,
     pub list_back: String,
+    pub next_note: String,
+    pub previous_note: String,
+    pub random_note: String,
+    pub open_settings: String,
+    pub normal_list: String,
+    pub normal_search: String,
 }
 
 impl Default for KeysConfig {
@@ -108,16 +115,22 @@ impl Default for KeysConfig {
             list_up: "k".to_owned(),
             list_top: "g g".to_owned(),
             list_bottom: "G".to_owned(),
-            list_open: "enter".to_owned(),
-            list_search: "/".to_owned(),
+            list_open: "enter, l".to_owned(),
+            list_search: "/, ; f, ; r".to_owned(),
             list_new: "o".to_owned(),
             list_delete: "d d".to_owned(),
             list_back: "h".to_owned(),
+            next_note: "ctrl-j".to_owned(),
+            previous_note: "ctrl-k".to_owned(),
+            random_note: "secondary-r".to_owned(),
+            open_settings: "secondary-,".to_owned(),
+            normal_list: "space e, ; b".to_owned(),
+            normal_search: "; f, ; r, ; l".to_owned(),
         }
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ThemeOverrides {
     pub window: Option<String>,
@@ -141,10 +154,6 @@ pub struct ThemeOverrides {
 }
 
 impl Config {
-    pub fn load_default() -> Self {
-        Self::load(&default_config_path())
-    }
-
     pub fn load(path: &Path) -> Self {
         let source = match std::fs::read_to_string(path) {
             Ok(source) => source,
@@ -199,6 +208,27 @@ impl Config {
             .position(|(name, _)| name.eq_ignore_ascii_case(self.theme.trim()))
             .unwrap_or(0)
     }
+
+    pub fn save(&self, path: &Path) {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            eprintln!(
+                "zephyr: could not create config directory {}: {error}",
+                parent.display()
+            );
+            return;
+        }
+        match toml::to_string_pretty(self) {
+            Ok(text) => {
+                if let Err(error) = std::fs::write(path, text) {
+                    eprintln!("zephyr: could not write config {}: {error}", path.display());
+                }
+            }
+            Err(error) => eprintln!("zephyr: could not serialize config: {error}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -241,6 +271,43 @@ accent = "#88aaff"
             palette,
             &Palette::with_overrides(&Palette::light(), &config.themes["midnight"])
         );
+    }
+
+    #[test]
+    fn saved_config_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("zephyr-config-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("nested/config.toml");
+        let mut config = Config {
+            theme: "dark".to_owned(),
+            view: ViewMode::Split,
+            sidebar_width: 360.0,
+            ..Default::default()
+        };
+        config.vim.enabled = false;
+        config.vim.keys.insert("insert".to_owned(), "a".to_owned());
+        config.keys.new_note = "secondary-m".to_owned();
+        config.themes.insert(
+            "ocean".to_owned(),
+            ThemeOverrides {
+                accent: Some("#3399ff".to_owned()),
+                ..Default::default()
+            },
+        );
+        config.save(&path);
+
+        let loaded = Config::load(&path);
+        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.view, ViewMode::Split);
+        assert!(!loaded.vim.enabled);
+        assert_eq!(loaded.vim.keys.get("insert").unwrap(), "a");
+        assert_eq!(loaded.keys.new_note, "secondary-m");
+        assert_eq!(loaded.sidebar_width, 360.0);
+        assert_eq!(
+            loaded.themes.get("ocean").unwrap().accent.as_deref(),
+            Some("#3399ff")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

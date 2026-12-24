@@ -24,3 +24,14 @@ A notes app that feels like a breeze
 - Overall UI is really nice, i like the clean look, need a dark mode as well though and the ability to add custom themes through configuration
 - need vim mode inside the editor, just like my keybindings for neovim, present in github.com/jatindalal/nvim, i am looking to be able to navigate the entire app using vim keybinds and the bindings should be configurable
 - needs support for tags and notebooks
+
+## Comments after 9bfcd5925ea8337e632b78684414f64ab940f218
+- in vim mode, ctrl + w to delete a word and ctrl + c to change to normal mode does not work, i need them
+- basically emulate a proper vim mode just like zed editor does or vscode vim extension
+- i should be able to switch view to notes using my bindings in neovim config, which are ctrl + hjkl
+- should be able to move using hjkl to move up and down in notes view
+- read my neovim config to get a sense of the keybinds i would like to use
+- ui looks good but there should be a filter to search by tag or date or randome keyboard
+- there should be a settings button near theme light or vim: on to go change settings
+- the notes list view should be resizable
+- the view should be responsive, if the width is too low, maybe move to mobile ui or something similar

@@ -192,6 +192,14 @@ impl Store {
             conditions.push("n.notebook_id = ?".to_owned());
             values.push(Value::Text(notebook_id.to_owned()));
         }
+        if let Some(after) = filter.updated_after {
+            conditions.push("n.updated_at >= ?".to_owned());
+            values.push(Value::Integer(after));
+        }
+        if let Some(before) = filter.updated_before {
+            conditions.push("n.updated_at < ?".to_owned());
+            values.push(Value::Integer(before));
+        }
         if !conditions.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&conditions.join(" AND "));
@@ -709,6 +717,7 @@ mod tests {
                 query: Some("breeze".into()),
                 notebook_id: Some(notebook.id.clone()),
                 tag: Some("outside".into()),
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(found.len(), 1);
@@ -718,9 +727,50 @@ mod tests {
                 query: Some("breeze".into()),
                 notebook_id: Some(notebook.id.clone()),
                 tag: Some("inside".into()),
+                ..Default::default()
             })
             .unwrap();
         assert!(e.is_empty());
+    }
+
+    #[test]
+    fn filters_by_updated_date_range() {
+        let store = Store::open_in_memory().unwrap();
+        let note = store.create_note("Kite", "fly a kite").unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE notes SET updated_at = 1000 WHERE id = ?1",
+                params![note.id],
+            )
+            .unwrap();
+        let future = store.create_note("Later", "after").unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE notes SET updated_at = 5000 WHERE id = ?1",
+                params![future.id],
+            )
+            .unwrap();
+
+        let between = store
+            .query_notes(&NoteFilter {
+                updated_after: Some(500),
+                updated_before: Some(2000),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(between.len(), 1);
+        assert_eq!(between[0].id, note.id);
+
+        let after = store
+            .query_notes(&NoteFilter {
+                updated_after: Some(2000),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, future.id);
     }
 
     #[test]

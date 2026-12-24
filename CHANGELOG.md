@@ -6,6 +6,76 @@ commit describe what changed since that commit.
 
 ## Unreleased (approved 2026-12-24)
 
+Changes since `9bfcd59` ("add tags, notebook, vim keybinds and markdown
+support (majorly)").
+
+### Added
+
+- Much fuller vim emulation:
+  - Text objects `iw/aw`, `iW/aW`, `i"/a"`, `i'/a'`, `` i`/a` ``,
+    `i(/a(`, `i[/a[`, `i{/a{`, `i</a<`, `ip/ap`, usable with operators and in
+    Visual mode.
+  - Additional motions: `W B E`, `ge`/`gE`, `g_`, `+`/`-`, `%` bracket
+    matching, `{`/`}`, `f/F/t/T` repeat with `;`/`,`, counted `gg`/`G`,
+    in-buffer search `/` and `?` with `n`/`N` (prompt shown in the status
+    bar), and `*`/`#` word search.
+  - Operators and edits: `D`, `C`, `Y`, `s`, `S`, `~`, `>>`/`<<` (4-space
+    indent), `gu`/`gU`/`g~`, `gJ`/`J`, dot repeat `.` for changes (operators,
+    motions, text objects, insert sessions, `x`, `r`, `~`, `J`, `p`, `>>`),
+    and Replace mode `R`.
+  - Named registers (`"a`–`"z`, `"A` append), system clipboard registers
+    `"+`/`"*`, black-hole `"_`, and clipboard fallback for unnamed paste.
+  - Visual mode: `o` swap ends, `gv` reselect, `p` replace, `r<char>`,
+    `>`/`<` indent, `J` join, `u`/`U`/`~` case changes, text objects.
+  - Insert mode: `ctrl-w` deletes the word before the cursor, `ctrl-u`
+    deletes to the start of the line, `ctrl-c` returns to Normal mode.
+- Neovim-style pane navigation: `ctrl-h` notes list, `ctrl-l` editor,
+  `ctrl-k`/`ctrl-j` previous/next note from anywhere; in Normal mode
+  `space e` / `; b` focus the notes list and `; f` / `; r` / `; l` focus
+  search; notes list accepts `l` as an alias for open, `h` to return.
+- Search qualifiers mixable with full-text words: `tag:`, `notebook:`,
+  `date:` (`today`, `yesterday`, `week`, `month`, `year`, `YYYY-MM-DD`,
+  `YYYY-MM`, `YYYY`), `after:`, `before:`; core `NoteFilter` gained
+  `updated_after` and `updated_before`.
+- Random-note shortcut (`secondary-r`, configurable as `random_note`).
+- Settings panel opened from the sidebar footer or `secondary-,`; change
+  theme, startup view mode and vim on/off, with changes written back to
+  `config.toml`.
+- Resizable notes list: drag the divider (200–560px), width saved as
+  `sidebar_width` in the config.
+- Responsive layout: below ~1040px Split stacks editor and preview vertically;
+  below ~820px the app switches to a single-pane mobile-style layout with a
+  `← Notes` back button.
+- GPUI test harness for the text editor with vim tests covering text objects,
+  dot repeat, operators, visual mode, search, registers, replace mode,
+  indentation, insert controls and open-line commands.
+
+### Changed
+
+- Config file is now written back when settings change (theme cycling, startup
+  view, vim toggle, sidebar width) while preserving custom themes, keymaps and
+  vim key overrides.
+- Keys under `[keys]` accept comma-separated alternatives for the same action;
+  new `next_note`, `previous_note`, `random_note`, `open_settings`,
+  `normal_list` and `normal_search` options; updated defaults for `list_open`
+  and `list_search`. `[vim.keys]` gained remapping names for all new vim
+  commands.
+- Status bar shows the active vim mode and search prompt.
+- README and `config.example.toml` updated for vim features, filters,
+  settings, responsive layout and new key options.
+
+### Fixed
+
+- `ctrl-c` and `ctrl-w` in Insert mode now work: `ctrl-c` exits to Normal
+  (mode key contexts moved onto the focus path); `ctrl-w` deletes a word
+  backwards instead of exiting Insert.
+- `o` in Normal mode opens a line below and enters Insert mode (it was
+  shadowed by the visual-only `o` swap-anchor binding; command resolution is
+  now mode-aware).
+- Undo/redo grouping around insert sessions, operators and dot repeats.
+
+## 9bfcd59 — tags, notebooks, vim, markdown and themes (approved 2026-12-24)
+
 Changes since `c2670bd` ("initial commit, implement the backbone and first
 prototype").
 

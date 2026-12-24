@@ -41,6 +41,8 @@ pub struct NoteFilter {
     pub query: Option<String>,
     pub notebook_id: Option<String>,
     pub tag: Option<String>,
+    pub updated_after: Option<i64>,
+    pub updated_before: Option<i64>,
 }
 
 impl From<&Note> for NoteSummary {

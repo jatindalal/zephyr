@@ -12,10 +12,17 @@ notes.
   half-split editor + preview, and preview only.
 - Notebooks and tags: organise notes into notebooks, tag them, filter the list
   by notebook, tag and search query, and assign both from the editor header.
+- Search qualifiers for tags, notebooks and dates (`tag:`, `notebook:`,
+  `date:`, `after:`, `before:`) plus a random-note shortcut.
 - Vim mode enabled by default with configurable keybindings, plus vim-style
-  keyboard navigation for the note list.
+  keyboard navigation for the note list and panes (`ctrl-h/j/k/l`).
 - Light and dark built-in themes, plus custom themes defined in the config
   file. Toggle themes at runtime from the sidebar footer or with a shortcut.
+- Settings panel for theme, startup view and vim mode; changes are saved to
+  the config file.
+- Resizable notes list (drag the divider; width is remembered) and a
+  responsive layout that switches to a single-pane mobile-style view on
+  narrow windows.
 - Autosave on every edit; no save button.
 - Notes created or edited by an agent through the MCP server show up in the
   open app within about a second.
@@ -84,6 +91,9 @@ Set `ZEPHYR_CONFIG=/path/to/config.toml` to override it. See
 | New note                       | `secondary-n`                    |
 | Focus search                   | `secondary-f`                    |
 | Focus notes list / editor      | `ctrl-h` / `ctrl-l`              |
+| Previous / next note           | `ctrl-k` / `ctrl-j`              |
+| Random note                    | `secondary-r`                    |
+| Open settings                  | `secondary-,`                    |
 | Cycle view mode (edit/split/preview) | `secondary-e`              |
 | Cycle theme                    | `secondary-shift-t`              |
 | Undo / redo                    | `secondary-z` / `secondary-shift-z` |
@@ -101,32 +111,55 @@ keybinding context (`NoteList`):
 | ------------------ | -------- |
 | Next / previous    | `j` / `k` |
 | First / last       | `g g` / `G` |
-| Open note and focus body | `enter` |
+| Open note and focus body | `enter` or `l` |
 | Back to editor     | `h`      |
-| Focus search       | `/`      |
+| Focus search       | `/`, `; f` or `; r` |
 | New note           | `o`      |
 | Delete note        | `d d`    |
 
 ## Vim mode
 
-Vim editing is enabled by default (`[vim] enabled = true`). The title and body
-editors start in Normal mode when a note is opened; new notes start with the
-title in Insert mode. The status bar at the bottom shows the current mode.
+Vim editing is enabled by default (`[vim] enabled = true`) and aims to cover
+the everyday VSCodeVim / Zed vim feature set. The title and body editors start
+in Normal mode when a note is opened; new notes start with the title in Insert
+mode. The status bar shows the current mode (and search prompt).
 
-Supported normal/visual commands:
+Modes: Normal, Insert, Visual (`v`), Visual Line (`V`), Replace (`R`).
 
-- Motions: `h j k l`, `w b e`, `0 ^ $`, `gg G`, `f/F/t/T{char}`, with counts
-  (`3j`, `d2w`, …).
-- Enter insert mode: `i a I A o O`.
-- Operators: `d`, `c`, `y` with motions or doubled for lines (`dd`, `cc`,
-  `yy`), plus `x`, `X`, `r<char>`, `J` (`d$`/`c$` work as expected).
-- Paste: `p`, `P`; undo: `u` (and `secondary-z`).
-- Visual mode: `v`, `V` with motions and `d`/`c`/`y`.
-- `Esc` (or `ctrl-c` in Insert mode) returns to Normal mode.
+- **Motions:** `h j k l`, `w b e` and `W B E`, `ge`/`gE`, `0 ^ $`, `g_`,
+  `gg`/`G` (with counts, e.g. `5G`), `+`/`-`, `f/F/t/T{char}` with `;`/`,`
+  repeat, `%` matching bracket, `{`/`}`, `/` and `?` search with `n`/`N`,
+  `*`/`#` word search, counts (`3j`, `d2w`, …).
+- **Text objects:** `iw`/`aw`, `iW`/`aW`, `i"`/`a"`, `i'`/`a'`, `` i` ``/`` a` ``,
+  `i(`/`a(`, `i[`/`a[`, `i{`/`a{`, `i<`/`a<`, `ip`/`ap` — usable with `d`,
+  `c`, `y`, `gu`, `gU`, `~` or in Visual mode (`ciw`, `di"`, `vi(`, …).
+- **Operators:** `d`, `c`, `y` with motions, text objects or doubled for lines
+  (`dd`, `cc`, `yy`), `x`, `X`, `D`, `C`, `s`, `S`, `Y`, `r<char>`, `~`,
+  `J` / `gJ`, `>>` / `<<` (4-space indent), `gu` / `gU` / `g~`.
+- **Insert mode:** typing, Enter, Backspace/Delete, arrows, `ctrl-w` (delete
+  word before cursor), `ctrl-u` (delete to line start), `ctrl-c` (to Normal).
+- **Registers & clipboard:** `"<reg>` prefix (`"ayy`, `"ap`, `"Ayy` append),
+  `"+y` / `"+p` for the system clipboard, `"_d` black hole, unnamed register
+  with clipboard fallback for `p`/`P`.
+- **Visual mode:** motions and text objects, `d`/`x`, `c`/`s`, `y`, `p`, `r`,
+  `o` swap ends, `>`/`<`, `J`, `u`/`U`/`~` case changes, `gv` reselect.
+- **Repeat & undo:** `.` repeats the last change (including inserted text,
+  operators with motions/text objects, `x`, `r`, `~`, `J`, `p`, `>>`), `u`
+  (or `secondary-z`) undoes, `secondary-shift-z` redoes.
+- **Replace mode:** `R` overwrites characters until `Esc`.
+
+App-wide vim-style navigation (active in Normal mode unless noted):
+
+- `ctrl-h` focuses the notes list, `ctrl-l` focuses the editor, `ctrl-k` /
+  `ctrl-j` select the previous / next note from anywhere.
+- In Normal mode: `space e` or `; b` focus the notes list; `; f`, `; r` or
+  `; l` focus search. These follow the leader/`;` style of
+  `github.com/jatindalal/nvim`.
 
 Every command can be remapped under `[vim.keys]` in `config.toml`; key names
 match the sections in `config.example.toml`. Setting `enabled = false` turns
-off modal editing entirely (the app-wide note list bindings still work).
+off modal editing entirely (the app-wide note list bindings still work). It
+can also be toggled from the Settings panel.
 
 ## Markdown and views
 
@@ -142,15 +175,31 @@ and fenced code blocks, links, images (as labelled placeholders), ordered and
 unordered lists, task lists, block quotes, horizontal rules and tables. The
 starting view mode can be set with `view = "editor" | "split" | "preview"`.
 
-## Themes
+Layout is responsive:
+
+- Below ~1040px wide, Split stacks the editor above the preview instead of
+  side by side.
+- Below ~820px wide, the app switches to a single-pane mobile-style layout:
+  the notes list fills the window and opening a note shows the editor with a
+  `← Notes` back button.
+- The divider between the notes list and the editor can be dragged to resize
+  the list (200–560px); the width is saved to `sidebar_width` in the config.
+
+## Themes and settings
 
 `theme = "light"` and `theme = "dark"` are built in. Add custom themes under
 `[themes.<name>]` in `config.toml`; any omitted color inherits from the light
 palette (or the dark palette for a theme named `dark`). Colors are `#rrggbb`
 or `#rrggbbaa`. Switch themes at runtime with the sidebar footer button or
-`secondary-shift-t`; the selected theme in the config file is used on startup.
+`secondary-shift-t`; the choice is saved to the config file.
 
-## Notebooks and tags
+The **Settings** button next to the theme/vim indicators (or `secondary-,`)
+opens a panel to change the theme, the startup view mode and to turn vim mode
+on or off. Changes are written back to `config.toml` (including when a custom
+config path is set with `ZEPHYR_CONFIG`). `Esc` or clicking the backdrop closes
+the panel.
+
+## Notebooks, tags and search filters
 
 - The sidebar lists notebooks and tags above the notes list. Click a notebook
   or tag to filter; click again to clear a tag. Search, notebook and tag
@@ -161,6 +210,19 @@ or `#rrggbbaa`. Switch themes at runtime with the sidebar footer button or
   note, click `×` on a tag chip to remove it, and type in the tag field then
   press Enter to add one or more tags (separated by spaces or commas).
 - New notes inherit the selected notebook filter and clear the tag filter.
+
+The search field also understands qualifiers that can be mixed with normal
+search words:
+
+| Qualifier | Examples | Meaning |
+| --------- | -------- | ------- |
+| `tag:` | `tag:work` | Notes with that tag (overrides the sidebar tag filter). |
+| `notebook:` | `notebook:Work` | Notes in that notebook (case-insensitive). |
+| `date:` | `date:today`, `date:week`, `date:month`, `date:year`, `date:2026-12-24`, `date:2026-12`, `date:2026` | Notes updated in that range. `week`/`month`/`year` are rolling 7/30/365 days. |
+| `after:` | `after:2026-12-01`, `after:week` | Notes updated on or after a date or rolling point. |
+| `before:` | `before:2026-12-24` | Notes updated before a date or rolling point. |
+
+`secondary-r` opens a random note from the current list.
 
 ## MCP server
 
