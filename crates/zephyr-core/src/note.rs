@@ -7,6 +7,8 @@ pub struct Note {
     pub body: String,
     pub created_at: i64,
     pub updated_at: i64,
+    pub notebook_id: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +17,30 @@ pub struct NoteSummary {
     pub title: String,
     pub preview: String,
     pub updated_at: i64,
+    pub notebook_id: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notebook {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub note_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+    pub note_count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NoteFilter {
+    pub query: Option<String>,
+    pub notebook_id: Option<String>,
+    pub tag: Option<String>,
 }
 
 impl From<&Note> for NoteSummary {
@@ -24,6 +50,8 @@ impl From<&Note> for NoteSummary {
             title: note.title.clone(),
             preview: preview(&note.body),
             updated_at: note.updated_at,
+            notebook_id: note.notebook_id.clone(),
+            tags: note.tags.clone(),
         }
     }
 }

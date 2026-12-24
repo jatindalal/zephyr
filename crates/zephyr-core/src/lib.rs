@@ -5,5 +5,5 @@ mod paths;
 
 pub use db::Store;
 pub use error::{Error, Result};
-pub use note::{Note, NoteSummary, preview};
-pub use paths::{DB_PATH_ENV, default_db_path};
+pub use note::{Note, NoteFilter, NoteSummary, Notebook, Tag, preview};
+pub use paths::{CONFIG_PATH_ENV, DB_PATH_ENV, default_config_path, default_db_path};

@@ -2,7 +2,7 @@
 
 A notes app that feels like a breeze
 
-## Instructions
+## Intial Instructions
 - Use Rust for frontend and backend
 - backend should be a sqlite database
 - end product should be a statically linked binary for mac, windows and linux (android, ios support needs to be discussed)
@@ -16,3 +16,11 @@ A notes app that feels like a breeze
 - ensure good code practices with use of rust language constructs like enums and other features when necessary
 - create a mcp server implementation that can be used to link the app with an agent
 - discuss ideas regarding multi platform sync and mobile support
+
+## Comments after c2670bdcc5456a0e3fdafb5a4e69d14642db5ebf
+- cursor doesn't appear until i start writing something both in the header and notes section
+- need markdown renderer, just like inkdrop
+- user should be able to toggle between a view that gives markdown render in half split, or complete editor or complete preview
+- Overall UI is really nice, i like the clean look, need a dark mode as well though and the ability to add custom themes through configuration
+- need vim mode inside the editor, just like my keybindings for neovim, present in github.com/jatindalal/nvim, i am looking to be able to navigate the entire app using vim keybinds and the bindings should be configurable
+- needs support for tags and notebooks

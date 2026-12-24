@@ -1,0 +1,95 @@
+# Zephyr configuration
+#
+# Default locations:
+#   macOS:   ~/Library/Application Support/zephyr/config.toml
+#   Linux:   ~/.config/zephyr/config.toml  (or $XDG_CONFIG_HOME/zephyr/config.toml)
+#   Windows: %APPDATA%\zephyr\config.toml
+# Override with the ZEPHYR_CONFIG environment variable.
+
+theme = "light"   # "light", "dark", or a custom name from [themes.*]
+view = "editor"   # "editor", "split", or "preview"
+
+[vim]
+enabled = true
+
+[vim.keys]
+# Every editor command can be remapped. Values are key sequences; whitespace
+# is ignored (so "g g" and "gg" are the same).
+# move_left = "h"
+# move_down = "j"
+# move_up = "k"
+# move_right = "l"
+# word_next = "w"
+# word_back = "b"
+# word_end = "e"
+# line_start = "0"
+# line_first = "^"
+# line_end = "$"
+# doc_start = "gg"
+# doc_end = "G"
+# find_next = "f"
+# find_prev = "F"
+# till_next = "t"
+# till_prev = "T"
+# insert = "i"
+# append = "a"
+# insert_line_start = "I"
+# append_line_end = "A"
+# open_below = "o"
+# open_above = "O"
+# delete_char = "x"
+# delete_char_back = "X"
+# delete = "d"
+# change = "c"
+# yank = "y"
+# paste_after = "p"
+# paste_before = "P"
+# undo = "u"
+# visual = "v"
+# visual_line = "V"
+# replace_char = "r"
+# join_lines = "J"
+
+[keys]
+# "secondary" is Cmd on macOS and Ctrl on other platforms.
+new_note = "secondary-n"
+focus_search = "secondary-f"
+focus_list = "ctrl-h"
+focus_editor = "ctrl-l"
+cycle_view = "secondary-e"
+cycle_theme = "secondary-shift-t"
+undo = "secondary-z"
+redo = "secondary-shift-z"
+
+# Bindings active while the notes list has focus (the "NoteList" context).
+list_down = "j"
+list_up = "k"
+list_top = "g g"
+list_bottom = "G"
+list_open = "enter"
+list_search = "/"
+list_new = "o"
+list_delete = "d d"
+list_back = "h"
+
+# Custom themes extend the light palette (or the dark palette when the theme
+# is named "dark"). All fields are optional. Colors are #rrggbb or #rrggbbaa.
+[themes.midnight]
+window = "#101216"
+sidebar = "#0c0e12"
+border = "#1e222b"
+text = "#e6e8ef"
+muted = "#8b93a7"
+faint = "#565d70"
+selected = "#232a38"
+hover = "#191e29"
+field = "#151920"
+accent = "#7aa2ff"
+danger = "#ff6b6b"
+selection = "#7aa2ff40"
+cursor = "#7aa2ff"
+placeholder = "#5a6275"
+code_bg = "#171b24"
+code_text = "#f0c674"
+link = "#7aa2ff"
+on_accent = "#0c0e12"

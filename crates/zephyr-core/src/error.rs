@@ -4,6 +4,8 @@ use std::fmt;
 pub enum Error {
     Sqlite(rusqlite::Error),
     NotFound(String),
+    Conflict(String),
+    InvalidInput(String),
     UnsupportedSchema(i64),
 }
 
@@ -13,7 +15,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Sqlite(error) => write!(f, "database error: {error}"),
-            Error::NotFound(id) => write!(f, "note not found: {id}"),
+            Error::NotFound(id) => write!(f, "not found: {id}"),
+            Error::Conflict(message) | Error::InvalidInput(message) => write!(f, "{message}"),
             Error::UnsupportedSchema(version) => {
                 write!(
                     f,
@@ -28,7 +31,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Sqlite(error) => Some(error),
-            Error::NotFound(_) | Error::UnsupportedSchema(_) => None,
+            _ => None,
         }
     }
 }
