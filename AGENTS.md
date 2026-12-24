@@ -1,0 +1,18 @@
+# Zephyr
+
+A notes app that feels like a breeze
+
+## Instructions
+- Use Rust for frontend and backend
+- backend should be a sqlite database
+- end product should be a statically linked binary for mac, windows and linux (android, ios support needs to be discussed)
+- use gpui library for frontend
+- use sqlite rust bindings for backend
+- code base should be self documenting with minimal comments (only when necessary) and human readable and modifiable
+- codebase should be minimal but functional
+  - create helpers only when they really need to be reused
+  - too much functions actually hurt readablity and performance (agreed that on a level that isn't valid nowadays but still)
+- ensure proper formatting of each and every file such that opening up in a raw editor should not pose a problem to humans
+- ensure good code practices with use of rust language constructs like enums and other features when necessary
+- create a mcp server implementation that can be used to link the app with an agent
+- discuss ideas regarding multi platform sync and mobile support

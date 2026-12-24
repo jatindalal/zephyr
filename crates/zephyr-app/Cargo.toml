@@ -1,0 +1,14 @@
+[package]
+name = "zephyr-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "zephyr"
+path = "src/main.rs"
+
+[dependencies]
+zephyr-core = { path = "../zephyr-core" }
+gpui.workspace = true
+gpui_platform.workspace = true
+unicode-segmentation.workspace = true

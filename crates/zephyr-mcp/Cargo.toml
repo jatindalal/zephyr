@@ -1,0 +1,13 @@
+[package]
+name = "zephyr-mcp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "zephyr-mcp"
+path = "src/main.rs"
+
+[dependencies]
+zephyr-core = { path = "../zephyr-core" }
+anyhow.workspace = true
+serde_json.workspace = true
