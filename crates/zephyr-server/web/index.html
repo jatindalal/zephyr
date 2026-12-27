@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Zephyr</title>
+<style>
+  :root {
+    --window: #fcfcfa;
+    --sidebar: #f3f3ef;
+    --border: #e6e6e1;
+    --text: #22221f;
+    --muted: #898980;
+    --faint: #b5b5ad;
+    --selected: #e6e8ea;
+    --hover: #ebebe6;
+    --field: #ffffff;
+    --accent: #2f6fed;
+    --danger: #c4453c;
+    --code-bg: #f1f1ec;
+    --code-text: #b04a2a;
+    --link: #2f6fed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --window: #1b1b1e;
+      --sidebar: #151517;
+      --border: #2c2c31;
+      --text: #e8e8e3;
+      --muted: #9b9ba2;
+      --faint: #63636b;
+      --selected: #2b2d34;
+      --hover: #232328;
+      --field: #202024;
+      --accent: #6b9bff;
+      --danger: #ff6b60;
+      --code-bg: #25252b;
+      --code-text: #e6c07b;
+      --link: #6b9bff;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--window);
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .app { display: flex; height: 100%; overflow: hidden; }
+  .sidebar {
+    width: 320px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+  }
+  .sidebar-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 16px 10px;
+  }
+  .brand { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--field);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 13px;
+  }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger:hover { color: var(--danger); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+  .btn.ghost:hover { background: var(--hover); color: var(--text); }
+  .search-wrap { padding: 0 12px 8px; display: flex; flex-direction: column; gap: 8px; }
+  .search-wrap input[type="search"], .search-wrap select, .tag-input {
+    width: 100%;
+    border: 1px solid var(--border);
+    background: var(--field);
+    border-radius: 7px;
+    padding: 7px 10px;
+    font-size: 16px;
+    outline: none;
+  }
+  .search-wrap input[type="search"]:focus, .search-wrap select:focus, .tag-input:focus { border-color: var(--accent); }
+  .search-wrap select { padding: 6px 8px; font-size: 14px; }
+  .tag-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; max-height: 88px; overflow-y: auto; }
+  .tag-pill {
+    border: 1px solid var(--border);
+    background: var(--field);
+    color: var(--muted);
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 12px;
+  }
+  .tag-pill.active { background: var(--selected); color: var(--text); border-color: var(--accent); }
+  .note-list {
+    flex: 1; min-height: 0; overflow-y: auto;
+    padding: 8px; display: flex; flex-direction: column; gap: 4px;
+    border-top: 1px solid var(--border);
+    -webkit-overflow-scrolling: touch;
+  }
+  .note-row {
+    border-radius: 8px; padding: 8px 10px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .note-row:hover { background: var(--hover); }
+  .note-row.active { background: var(--selected); }
+  .note-row-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .note-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .note-title.untitled { color: var(--faint); }
+  .note-time { font-size: 11px; color: var(--faint); flex: none; }
+  .note-preview { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .note-row-meta { display: flex; gap: 4px; flex-wrap: wrap; font-size: 11px; color: var(--faint); }
+  .empty-list { color: var(--faint); font-size: 13px; text-align: center; padding: 28px 12px; }
+  .editor { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--window); }
+  .editor-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 18px 6px; }
+  .back-btn { display: none; }
+  .title-input {
+    flex: 1; min-width: 140px; border: none; background: transparent; outline: none;
+    font-size: 25px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em;
+  }
+  .title-input::placeholder { color: var(--faint); }
+  .view-toggle { display: flex; gap: 4px; align-items: center; }
+  .view-toggle button { border: none; background: transparent; color: var(--muted); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+  .view-toggle button.active { background: var(--selected); color: var(--text); }
+  .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 18px 8px; font-size: 12px; color: var(--muted); }
+  .meta-row select, .meta-row input {
+    border: 1px solid var(--border); background: var(--field); border-radius: 6px;
+    padding: 3px 7px; font-size: 13px; outline: none; color: var(--text);
+  }
+  .meta-row input { width: 180px; }
+  .saved-hint { margin-left: auto; color: var(--faint); font-size: 11px; }
+  .content { flex: 1; min-height: 0; display: flex; }
+  .content.split .editor-pane { border-right: 1px solid var(--border); }
+  .editor-pane, .preview-pane { flex: 1; min-width: 0; min-height: 0; }
+  .editor-pane { display: flex; }
+  .body-input {
+    flex: 1; width: 100%; resize: none; border: none; outline: none; background: transparent;
+    padding: 8px 18px 24px; font-size: 15px; line-height: 1.75;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    -webkit-overflow-scrolling: touch;
+  }
+  .preview-pane { overflow-y: auto; padding: 8px 26px 32px; -webkit-overflow-scrolling: touch; }
+  .preview-pane h1 { font-size: 26px; line-height: 1.25; margin: 12px 0 8px; }
+  .preview-pane h2 { font-size: 21px; margin: 16px 0 8px; }
+  .preview-pane h3 { font-size: 18px; margin: 14px 0 6px; }
+  .preview-pane h4, .preview-pane h5, .preview-pane h6 { font-size: 16px; margin: 12px 0 6px; }
+  .preview-pane p { margin: 0 0 12px; }
+  .preview-pane a { color: var(--link); }
+  .preview-pane code { background: var(--code-bg); color: var(--code-text); border-radius: 4px; padding: 1px 5px; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .preview-pane pre { background: var(--code-bg); border-radius: 8px; padding: 12px; overflow-x: auto; margin: 0 0 14px; }
+  .preview-pane pre code { background: transparent; padding: 0; color: var(--code-text); }
+  .preview-pane blockquote { margin: 0 0 14px; padding: 2px 0 2px 14px; border-left: 2px solid var(--border); color: var(--muted); }
+  .preview-pane ul, .preview-pane ol { margin: 0 0 14px; padding-left: 24px; }
+  .preview-pane li { margin-bottom: 4px; }
+  .preview-pane hr { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
+  .preview-pane table { border-collapse: collapse; width: 100%; margin-bottom: 14px; font-size: 14px; }
+  .preview-pane th, .preview-pane td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+  .preview-pane th { background: var(--code-bg); }
+  .empty-editor { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--muted); }
+  .hidden { display: none !important; }
+
+  @media (max-width: 820px) {
+    .sidebar { width: 100%; border-right: none; }
+    .editor { display: none; }
+    .app.editing .sidebar { display: none; }
+    .app.editing .editor { display: flex; }
+    .back-btn { display: inline-flex; }
+    .app { position: relative; }
+    .editor-header { padding: 10px 12px 4px; gap: 6px; }
+    .title-input { font-size: 21px; flex-basis: 100%; order: 3; padding: 0 2px; }
+    .back-btn { order: 1; }
+    .view-toggle { order: 2; margin-left: auto; }
+    .delete-btn { order: 2; }
+    .meta-row { padding: 2px 12px 8px; }
+    .body-input { padding: 6px 12px 24px; }
+    .preview-pane { padding: 6px 16px 32px; }
+    .content.split { flex-direction: column; }
+    .content.split .editor-pane { border-right: none; border-bottom: 1px solid var(--border); }
+    .content.split .preview-pane { display: none; }
+    .content.preview .editor-pane { display: none; }
+    .content:not(.preview):not(.split) .preview-pane { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="brand">Zephyr</div>
+      <button class="btn" id="new-note">+ New</button>
+    </div>
+    <div class="search-wrap">
+      <input type="search" id="search" placeholder="Search notes (tag: date:)" autocomplete="off">
+      <select id="notebook-filter"><option value="">All notebooks</option></select>
+    </div>
+    <div class="tag-row" id="tag-filters"></div>
+    <div class="note-list" id="note-list"></div>
+  </aside>
+
+  <main class="editor" id="editor">
+    <div id="editor-empty" class="empty-editor">
+      <div>Select a note or create a new one</div>
+      <button class="btn primary" id="empty-new-note">Create a note</button>
+    </div>
+    <div id="editor-body" class="hidden" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div class="editor-header">
+        <button class="btn ghost back-btn" id="back-to-list">← Notes</button>
+        <input id="title-input" class="title-input" placeholder="Untitled" autocomplete="off">
+        <div class="view-toggle" id="view-toggle">
+          <button data-view="editor">Edit</button>
+          <button data-view="split">Split</button>
+          <button data-view="preview">Preview</button>
+        </div>
+        <button class="btn ghost danger delete-btn" id="delete-note">Delete</button>
+      </div>
+      <div class="meta-row">
+        <label for="notebook-select">Notebook</label>
+        <select id="notebook-select"><option value="">Unfiled</option></select>
+        <button class="btn ghost" id="new-notebook" title="New notebook">+</button>
+        <label for="tags-input">Tags</label>
+        <input id="tags-input" placeholder="comma separated" autocomplete="off">
+        <span class="saved-hint" id="saved-hint"></span>
+      </div>
+      <div class="content" id="content">
+        <div class="editor-pane">
+          <textarea id="body-input" class="body-input" placeholder="Start writing in markdown…" spellcheck="false"></textarea>
+        </div>
+        <div class="preview-pane" id="preview"></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+const state = {
+  notes: [],
+  notebooks: [],
+  tags: [],
+  selectedId: null,
+  note: null,
+  query: '',
+  notebookId: '',
+  tag: '',
+  view: localStorage.getItem('zephyr-view') || 'editor',
+  saveTimer: null,
+  dirty: false,
+};
+
+const $ = (id) => document.getElementById(id);
+const appEl = $('app');
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
+function inlineMarkdown(text) {
+  let html = escapeHtml(text);
+  const codeSpans = [];
+  html = html.replace(/`([^`]+)`/g, (_, code) => {
+    codeSpans.push(code);
+    return `\u0000CODE${codeSpans.length - 1}\u0000`;
+  });
+  html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt) => `<em>[image: ${alt || 'image'}]</em>`);
+  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`);
+  html = html.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  html = html.replace(/(^|[^\w])_([^_\n]+)_/g, '$1<em>$2</em>');
+  html = html.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  html = html.replace(/\u0000CODE(\d+)\u0000/g, (_, index) => `<code>${escapeHtml(codeSpans[Number(index)])}</code>`);
+  return html;
+}
+
+function renderMarkdown(source) {
+  const lines = source.replaceAll('\r\n', '\n').split('\n');
+  let html = '';
+  let index = 0;
+  let paragraph = [];
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      html += `<p>${paragraph.map(inlineMarkdown).join('<br>')}</p>`;
+      paragraph = [];
+    }
+  };
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      flushParagraph();
+      const fence = trimmed.slice(0, 3);
+      index += 1;
+      const codeLines = [];
+      while (index < lines.length && !lines[index].trim().startsWith(fence)) {
+        codeLines.push(lines[index]);
+        index += 1;
+      }
+      index += 1;
+      html += `<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`;
+      continue;
+    }
+    if (!trimmed) { flushParagraph(); index += 1; continue; }
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (heading) {
+      flushParagraph();
+      const level = heading[1].length;
+      html += `<h${level}>${inlineMarkdown(heading[2])}</h${level}>`;
+      index += 1; continue;
+    }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      flushParagraph(); html += '<hr>'; index += 1; continue;
+    }
+    if (/^\s{0,3}>\s?/.test(line)) {
+      flushParagraph();
+      const quoteLines = [];
+      while (index < lines.length && /^\s{0,3}>\s?/.test(lines[index])) {
+        quoteLines.push(lines[index].replace(/^\s{0,3}>\s?/, ''));
+        index += 1;
+      }
+      html += `<blockquote>${renderMarkdown(quoteLines.join('\n'))}</blockquote>`;
+      continue;
+    }
+    const listMatch = line.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+    if (listMatch) {
+      flushParagraph();
+      const ordered = /\d+\./.test(listMatch[2]);
+      const items = [];
+      while (index < lines.length) {
+        const current = lines[index].match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+        if (!current || /\d+\./.test(current[2]) !== ordered) break;
+        let item = current[3];
+        let task = null;
+        const taskMatch = item.match(/^\[([ xX])\]\s+(.*)$/);
+        if (taskMatch) { task = taskMatch[1] !== ' '; item = taskMatch[2]; }
+        items.push(task === null ? inlineMarkdown(item) : `${task ? '☑' : '☐'} ${inlineMarkdown(item)}`);
+        index += 1;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      html += `<${tag}>${items.map((item) => `<li>${item}</li>`).join('')}</${tag}>`;
+      continue;
+    }
+    if (/^\s{0,3}\|/.test(line) && index + 1 < lines.length && /^\s{0,3}\|?[\s:-]+\|/.test(lines[index + 1])) {
+      flushParagraph();
+      const splitRow = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+      const headers = splitRow(line);
+      index += 2;
+      const rows = [];
+      while (index < lines.length && /^\s{0,3}\|/.test(lines[index])) {
+        rows.push(splitRow(lines[index]));
+        index += 1;
+      }
+      html += `<table><thead><tr>${headers.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+      continue;
+    }
+    paragraph.push(line);
+    index += 1;
+  }
+  flushParagraph();
+  return html;
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try { const data = await response.json(); if (data.error) message = data.error; } catch {}
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+function relativeTime(timestamp) {
+  const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - timestamp);
+  if (elapsed < 60) return 'now';
+  if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m`;
+  if (elapsed < 86400) return `${Math.floor(elapsed / 3600)}h`;
+  if (elapsed < 2592000) return `${Math.floor(elapsed / 86400)}d`;
+  if (elapsed < 31536000) return `${Math.floor(elapsed / 2592000)}mo`;
+  return `${Math.floor(elapsed / 31536000)}y`;
+}
+
+function notebookName(id) {
+  const notebook = state.notebooks.find((item) => item.id === id);
+  return notebook ? notebook.name : '';
+}
+
+function renderNotebookOptions() {
+  const filter = $('notebook-filter');
+  filter.innerHTML = '<option value="">All notebooks</option>' +
+    state.notebooks.map((notebook) => `<option value="${escapeHtml(notebook.id)}">${escapeHtml(notebook.name)} (${notebook.note_count})</option>`).join('');
+  filter.value = state.notebookId;
+  const select = $('notebook-select');
+  select.innerHTML = '<option value="">Unfiled</option>' +
+    state.notebooks.map((notebook) => `<option value="${escapeHtml(notebook.id)}">${escapeHtml(notebook.name)}</option>`).join('');
+  if (state.note) select.value = state.note.notebook_id || '';
+}
+
+function renderTagFilters() {
+  const row = $('tag-filters');
+  if (!state.tags.length) { row.innerHTML = ''; return; }
+  row.innerHTML = state.tags.map((tag) =>
+    `<button class="tag-pill ${state.tag === tag.name ? 'active' : ''}" data-tag="${escapeHtml(tag.name)}">#${escapeHtml(tag.name)}</button>`
+  ).join('');
+  row.querySelectorAll('[data-tag]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.tag = state.tag === button.dataset.tag ? '' : button.dataset.tag;
+      renderTagFilters();
+      refreshNotes();
+    });
+  });
+}
+
+function renderNoteList() {
+  const container = $('note-list');
+  if (!state.notes.length) {
+    container.innerHTML = '<div class="empty-list">No notes found</div>';
+    return;
+  }
+  container.innerHTML = state.notes.map((note) => {
+    const untitled = !note.title.trim();
+    const meta = [];
+    if (note.notebook_id) meta.push(escapeHtml(notebookName(note.notebook_id)));
+    for (const tag of note.tags || []) meta.push(`#${escapeHtml(tag)}`);
+    return `<div class="note-row ${note.id === state.selectedId ? 'active' : ''}" data-id="${escapeHtml(note.id)}">
+      <div class="note-row-top">
+        <div class="note-title ${untitled ? 'untitled' : ''}">${untitled ? 'Untitled' : escapeHtml(note.title)}</div>
+        <div class="note-time">${relativeTime(note.updated_at)}</div>
+      </div>
+      <div class="note-preview">${note.preview ? escapeHtml(note.preview) : 'No additional text'}</div>
+      ${meta.length ? `<div class="note-row-meta">${meta.join(' · ')}</div>` : ''}
+    </div>`;
+  }).join('');
+  container.querySelectorAll('.note-row').forEach((row) => {
+    row.addEventListener('click', () => selectNote(row.dataset.id, true));
+  });
+}
+
+function applyView() {
+  const content = $('content');
+  content.classList.remove('split', 'preview');
+  if (state.view === 'split') content.classList.add('split');
+  if (state.view === 'preview') content.classList.add('preview');
+  document.querySelectorAll('#view-toggle button').forEach((button) => {
+    button.classList.toggle('active', button.dataset.view === state.view);
+  });
+  localStorage.setItem('zephyr-view', state.view);
+}
+
+function renderEditor() {
+  const note = state.note;
+  $('editor-empty').classList.toggle('hidden', Boolean(note));
+  $('editor-body').classList.toggle('hidden', !note);
+  if (!note) return;
+  $('title-input').value = note.title;
+  $('body-input').value = note.body;
+  $('tags-input').value = (note.tags || []).join(', ');
+  renderNotebookOptions();
+  $('saved-hint').textContent = '';
+  $('preview').innerHTML = renderMarkdown(note.body);
+  applyView();
+}
+
+function refreshPreview() {
+  if (!state.note) return;
+  $('preview').innerHTML = renderMarkdown(state.note.body);
+}
+
+async function refreshMeta() {
+  const [notebooks, tags] = await Promise.all([api('/api/notebooks'), api('/api/tags')]);
+  state.notebooks = notebooks;
+  state.tags = tags;
+  renderNotebookOptions();
+  renderTagFilters();
+}
+
+async function refreshNotes() {
+  const params = new URLSearchParams();
+  if (state.query.trim()) params.set('q', state.query.trim());
+  if (state.notebookId) params.set('notebook_id', state.notebookId);
+  if (state.tag) params.set('tag', state.tag);
+  const queryString = params.toString();
+  state.notes = await api('/api/notes' + (queryString ? `?${queryString}` : ''));
+  renderNoteList();
+}
+
+async function selectNote(id, showEditor) {
+  await flushSave();
+  try {
+    state.note = await api(`/api/notes/${encodeURIComponent(id)}`);
+    state.selectedId = id;
+  } catch (error) {
+    state.note = null;
+    state.selectedId = null;
+  }
+  renderNoteList();
+  renderEditor();
+  if (showEditor) appEl.classList.add('editing');
+}
+
+async function refreshAll(showEditor) {
+  await refreshMeta();
+  await refreshNotes();
+  if (state.selectedId) {
+    const stillExists = state.notes.some((note) => note.id === state.selectedId);
+    if (stillExists) await selectNote(state.selectedId, false);
+    else {
+      state.note = null; state.selectedId = null;
+      renderEditor();
+      if (state.notes.length) await selectNote(state.notes[0].id, false);
+    }
+  } else if (state.notes.length && window.innerWidth > 820) {
+    await selectNote(state.notes[0].id, false);
+  }
+}
+
+function scheduleSave() {
+  if (!state.note) return;
+  state.dirty = true;
+  $('saved-hint').textContent = 'Saving…';
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(() => { flushSave(); }, 450);
+}
+
+async function flushSave() {
+  clearTimeout(state.saveTimer);
+  if (!state.note || !state.dirty) return;
+  state.dirty = false;
+  const id = state.note.id;
+  const title = $('title-input').value;
+  const body = $('body-input').value;
+  const notebookId = $('notebook-select').value || null;
+  const tags = $('tags-input').value.split(',').map((tag) => tag.trim().replace(/^#/, '')).filter(Boolean);
+  try {
+    const updated = await api(`/api/notes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title, body, notebook_id: notebookId, tags }),
+    });
+    if (state.note && state.note.id === id) {
+      state.note = updated;
+      $('saved-hint').textContent = 'Saved';
+    }
+    await refreshMeta();
+    await refreshNotes();
+    if (state.note && state.note.id === id) renderNotebookOptions();
+  } catch (error) {
+    $('saved-hint').textContent = 'Save failed';
+    state.dirty = true;
+  }
+}
+
+async function createNote() {
+  await flushSave();
+  const payload = { title: '', body: '' };
+  if (state.notebookId) payload.notebook_id = state.notebookId;
+  if (state.tag) payload.tags = [state.tag];
+  const note = await api('/api/notes', { method: 'POST', body: JSON.stringify(payload) });
+  await refreshMeta();
+  await refreshNotes();
+  await selectNote(note.id, true);
+  $('title-input').focus();
+}
+
+async function deleteNote() {
+  if (!state.note) return;
+  if (!confirm('Delete this note?')) return;
+  const id = state.note.id;
+  clearTimeout(state.saveTimer);
+  state.dirty = false;
+  await api(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  state.note = null;
+  state.selectedId = null;
+  appEl.classList.remove('editing');
+  await refreshMeta();
+  await refreshNotes();
+  if (state.notes.length) await selectNote(state.notes[0].id, false);
+  renderEditor();
+}
+
+$('new-note').addEventListener('click', createNote);
+$('empty-new-note').addEventListener('click', createNote);
+$('delete-note').addEventListener('click', deleteNote);
+$('back-to-list').addEventListener('click', async () => {
+  await flushSave();
+  appEl.classList.remove('editing');
+});
+
+let searchTimer = null;
+$('search').addEventListener('input', (event) => {
+  state.query = event.target.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(refreshNotes, 150);
+});
+$('notebook-filter').addEventListener('change', (event) => {
+  state.notebookId = event.target.value;
+  refreshNotes();
+});
+$('notebook-select').addEventListener('change', () => { scheduleSave(); });
+$('new-notebook').addEventListener('click', async () => {
+  const name = prompt('New notebook name');
+  if (!name || !name.trim()) return;
+  try {
+    const notebook = await api('/api/notebooks', { method: 'POST', body: JSON.stringify({ name: name.trim() }) });
+    await refreshMeta();
+    if (state.note) state.note.notebook_id = notebook.id;
+    $('notebook-select').value = notebook.id;
+    scheduleSave();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+$('tags-input').addEventListener('input', scheduleSave);
+$('title-input').addEventListener('input', scheduleSave);
+$('body-input').addEventListener('input', () => {
+  if (state.note) state.note.body = $('body-input').value;
+  refreshPreview();
+  scheduleSave();
+});
+document.querySelectorAll('#view-toggle button').forEach((button) => {
+  button.addEventListener('click', () => {
+    state.view = button.dataset.view;
+    applyView();
+  });
+});
+window.addEventListener('beforeunload', () => { flushSave(); });
+document.addEventListener('keydown', (event) => {
+  const mod = event.metaKey || event.ctrlKey;
+  if (mod && event.key === 's') { event.preventDefault(); flushSave(); }
+});
+
+(async function start() {
+  try {
+    await refreshAll(false);
+    if (state.notes.length && window.innerWidth > 820) {
+      if (!state.selectedId) await selectNote(state.notes[0].id, false);
+    }
+  } catch (error) {
+    $('note-list').innerHTML = `<div class="empty-list">Could not load notes: ${escapeHtml(error.message)}</div>`;
+  }
+})();
+</script>
+</body>
+</html>

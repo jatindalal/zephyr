@@ -1,0 +1,150 @@
+# Zephyr configuration
+#
+# Default locations:
+#   macOS:   ~/Library/Application Support/zephyr/config.toml
+#   Linux:   ~/.config/zephyr/config.toml  (or $XDG_CONFIG_HOME/zephyr/config.toml)
+#   Windows: %APPDATA%\zephyr\config.toml
+# Override with the ZEPHYR_CONFIG environment variable.
+
+theme = "light"   # "light", "dark", or a custom name from [themes.*]
+view = "editor"   # "editor", "split", or "preview"
+sidebar_width = 300.0   # notes list width in px (200-560)
+
+[sync]
+# Sync works with any reachable Zephyr server. Set this from the Settings
+# panel (Server address + Apply) or here. A bare IP/hostname like
+# "192.168.1.20" or "raspi" is normalised to "http://<host>:8787"; include a
+# port ("192.168.1.20:9000") or full URL to override.
+enabled = false
+server_url = ""
+interval_secs = 3                  # how often clients push/pull changes
+
+[vim]
+enabled = true
+
+[vim.keys]
+# Every editor command can be remapped. Values are key sequences; whitespace
+# is ignored (so "g g" and "gg" are the same).
+# move_left = "h"
+# move_down = "j"
+# move_up = "k"
+# move_right = "l"
+# word_next = "w"
+# word_back = "b"
+# word_end = "e"
+# line_start = "0"
+# line_first = "^"
+# line_end = "$"
+# doc_start = "gg"
+# doc_end = "G"
+# find_next = "f"
+# find_prev = "F"
+# till_next = "t"
+# till_prev = "T"
+# insert = "i"
+# append = "a"
+# insert_line_start = "I"
+# append_line_end = "A"
+# open_below = "o"
+# open_above = "O"
+# delete_char = "x"
+# delete_char_back = "X"
+# delete = "d"
+# change = "c"
+# yank = "y"
+# paste_after = "p"
+# paste_before = "P"
+# undo = "u"
+# visual = "v"
+# visual_line = "V"
+# replace_char = "r"
+# join_lines = "J"
+# word_next_big = "W"
+# word_back_big = "B"
+# word_end_big = "E"
+# word_end_back = "ge"
+# word_end_back_big = "gE"
+# paragraph_next = "}"
+# paragraph_prev = "{"
+# match_bracket = "%"
+# line_down = "+"
+# line_up = "-"
+# line_last_nonblank = "g_"
+# repeat_find = ";"
+# repeat_find_reverse = ","
+# search_forward = "/"
+# search_backward = "?"
+# search_next = "n"
+# search_prev = "N"
+# delete_to_end = "D"
+# change_to_end = "C"
+# yank_line = "Y"
+# substitute_char = "s"
+# change_line = "S"
+# toggle_case = "~"
+# lowercase = "gu"
+# uppercase = "gU"
+# toggle_case_operator = "g~"
+# indent = ">"
+# dedent = "<"
+# join_lines_no_space = "gJ"
+# swap_anchor = "o"
+# reselect_visual = "gv"
+# search_word_forward = "*"
+# search_word_backward = "#"
+# replace_mode = "R"
+# register_prefix = "\""
+# repeat_change = "."
+
+[keys]
+# "secondary" is Cmd on macOS and Ctrl on other platforms. Comma-separated
+# values add alternative bindings for the same action.
+new_note = "secondary-n"
+focus_search = "secondary-f"
+focus_list = "ctrl-h"
+focus_editor = "ctrl-l"
+next_note = "ctrl-j"
+previous_note = "ctrl-k"
+random_note = "secondary-r"
+open_settings = "secondary-,"
+cycle_view = "secondary-e"
+cycle_theme = "secondary-shift-t"
+undo = "secondary-z"
+redo = "secondary-shift-z"
+
+# Bindings active in vim Normal mode (in the editor).
+normal_list = "space e, ; b"        # focus the notes list
+normal_search = "; f, ; r, ; l"     # focus search
+
+# Bindings active while the notes list has focus (the "NoteList" context).
+list_down = "j"
+list_up = "k"
+list_top = "g g"
+list_bottom = "G"
+list_open = "enter, l"
+list_search = "/, ; f, ; r"
+list_new = "o"
+list_delete = "d d"
+list_back = "h"
+
+# Custom themes extend the light palette (or the dark palette when the theme
+# is named "dark"). All fields are optional. Colors are #rrggbb or #rrggbbaa.
+[themes.midnight]
+window = "#101216"
+sidebar = "#0c0e12"
+border = "#1e222b"
+text = "#e6e8ef"
+muted = "#8b93a7"
+faint = "#565d70"
+selected = "#232a38"
+hover = "#191e29"
+field = "#151920"
+accent = "#7aa2ff"
+danger = "#ff6b6b"
+selection = "#7aa2ff40"
+cursor = "#7aa2ff"
+placeholder = "#5a6275"
+code_bg = "#171b24"
+code_text = "#f0c674"
+link = "#7aa2ff"
+on_accent = "#0c0e12"
