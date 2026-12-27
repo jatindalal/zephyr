@@ -4102,15 +4102,18 @@ impl TextElement {
         } else {
             style.color
         };
-        let run = TextRun {
-            len: text.len(),
-            font: style.font(),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
+        let runs = if is_placeholder {
+            vec![TextRun {
+                len: text.len(),
+                font: style.font(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }]
+        } else {
+            crate::markdown::highlight_markdown(&text, &style, palette)
         };
-        let runs = [run];
         let wrap_width = match editor.mode {
             TextMode::MultiLine => Some(bounds.size.width),
             TextMode::SingleLine => None,
@@ -4173,7 +4176,8 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let editor = self.editor.read(cx);
-        let text: SharedString = if editor.content.is_empty() {
+        let placeholder = editor.content.is_empty();
+        let text: SharedString = if placeholder {
             editor.placeholder.clone()
         } else {
             editor.content.clone()
@@ -4183,22 +4187,26 @@ impl Element for TextElement {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let layout_id =
-            window.request_measured_layout(style, move |known, available, window, _cx| {
+            window.request_measured_layout(style, move |known, available, window, cx| {
                 let width = known.width.unwrap_or(match available.width {
                     AvailableSpace::Definite(width) => width,
                     _ => px(600.),
                 });
                 let text_style = window.text_style();
                 let font_size = text_style.font_size.to_pixels(window.rem_size());
-                let run = TextRun {
-                    len: text.len(),
-                    font: text_style.font(),
-                    color: text_style.color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
+                let runs = if placeholder {
+                    vec![TextRun {
+                        len: text.len(),
+                        font: text_style.font(),
+                        color: text_style.color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }]
+                } else {
+                    let palette = theme::current(cx);
+                    crate::markdown::highlight_markdown(&text, &text_style, &palette)
                 };
-                let runs = [run];
                 let wrap_width = multiline.then_some(width);
                 let rows = window
                     .text_system()

@@ -6,12 +6,13 @@ use gpui::{
     AnyElement, AnyWindowHandle, AppContext as _, ClickEvent, Context, CursorStyle, Entity,
     FocusHandle, FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Render, ScrollHandle, Styled, Subscription, Window, actions, div,
-    prelude::*, px, rgba,
+    prelude::*, px, rgb, rgba,
 };
 use zephyr_core::{NoteFilter, NoteSummary, Notebook, Store, Tag};
 
 use crate::config::{Config, ViewMode};
 use crate::markdown::render_markdown;
+use crate::sync;
 use crate::text_editor::{
     Escape as EditorEscape, TextEditor, TextEditorEvent, TextMode, VimKeymap, VimMode,
 };
@@ -45,6 +46,7 @@ pub struct ZephyrApp {
     store: Store,
     config: Config,
     config_path: PathBuf,
+    db_path: PathBuf,
     vim_keymap: VimKeymap,
     notes: Vec<NoteSummary>,
     notebooks: Vec<Notebook>,
@@ -59,6 +61,7 @@ pub struct ZephyrApp {
     search_editor: Entity<TextEditor>,
     tag_editor: Entity<TextEditor>,
     notebook_editor: Entity<TextEditor>,
+    server_editor: Entity<TextEditor>,
     adding_notebook: bool,
     view_mode: ViewMode,
     palettes: Vec<(String, Palette)>,
@@ -66,6 +69,9 @@ pub struct ZephyrApp {
     palette: Palette,
     notes_scroll: ScrollHandle,
     settings_open: bool,
+    sync_ok: bool,
+    sync_pending: bool,
+    sync_error: Option<String>,
     sidebar_width: f32,
     sidebar_drag: Option<(gpui::Pixels, gpui::Pixels)>,
     compact_show_list: bool,
@@ -81,6 +87,7 @@ impl ZephyrApp {
         store: Store,
         config: Config,
         config_path: PathBuf,
+        db_path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -123,6 +130,19 @@ impl ZephyrApp {
                 None,
                 cx,
             )
+        });
+        let server_editor = cx.new(|cx| {
+            TextEditor::new(
+                TextMode::SingleLine,
+                "e.g. 192.168.1.20 or raspi",
+                "sync-server-editor",
+                None,
+                cx,
+            )
+        });
+        let initial_server_url = config.sync.server_url.clone();
+        server_editor.update(cx, |editor, cx| {
+            editor.set_content(initial_server_url, window, cx)
         });
 
         let mut subscriptions = Vec::new();
@@ -227,6 +247,24 @@ impl ZephyrApp {
             },
         ));
 
+        subscriptions.push(
+            cx.subscribe(
+                &server_editor,
+                |this, _, event: &TextEditorEvent, cx| match event {
+                    TextEditorEvent::Submitted => this.apply_server_url(cx),
+                    TextEditorEvent::Cancelled => {
+                        let handle = this.window_handle;
+                        let focus = this.focus_handle.clone();
+                        cx.update_window(handle, move |_, window, cx| {
+                            window.focus(&focus, cx);
+                        })
+                        .ok();
+                    }
+                    TextEditorEvent::Changed | TextEditorEvent::ModeChanged => {}
+                },
+            ),
+        );
+
         let palettes = config.palettes();
         let theme_index = config.selected_theme_index(&palettes);
         let palette = palettes[theme_index].1.clone();
@@ -239,6 +277,7 @@ impl ZephyrApp {
         let tags = store.list_tags().unwrap_or_default();
         let selected_id = notes.first().map(|note| note.id.clone());
         let last_revision = store.external_revision().unwrap_or(0);
+        let sync_pending = store.has_dirty_notes().unwrap_or(true);
         let view_mode = config.view;
         let sidebar_width = if config.sidebar_width.is_finite() {
             config.sidebar_width.clamp(200.0, 560.0)
@@ -250,6 +289,7 @@ impl ZephyrApp {
             store,
             config,
             config_path,
+            db_path,
             vim_keymap,
             notes,
             notebooks,
@@ -264,6 +304,7 @@ impl ZephyrApp {
             search_editor,
             tag_editor,
             notebook_editor,
+            server_editor,
             adding_notebook: false,
             view_mode,
             palettes,
@@ -271,6 +312,9 @@ impl ZephyrApp {
             palette,
             notes_scroll: ScrollHandle::new(),
             settings_open: false,
+            sync_ok: false,
+            sync_pending,
+            sync_error: None,
             sidebar_width,
             sidebar_drag: None,
             compact_show_list: false,
@@ -305,6 +349,55 @@ impl ZephyrApp {
                     .is_err()
                 {
                     break;
+                }
+            }
+        })
+        .detach();
+
+        let sync_db_path = app.db_path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let settings = this
+                    .update_in(cx, |app, _window, _cx| {
+                        (
+                            app.config.sync.enabled,
+                            app.config.sync.server_url.clone(),
+                            app.config.sync.interval_secs.max(1),
+                        )
+                    })
+                    .ok();
+                let Some((enabled, server_url, interval_secs)) = settings else {
+                    break;
+                };
+                if enabled && !server_url.trim().is_empty() {
+                    let db = sync_db_path.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { sync::sync_once(&db, &server_url) })
+                        .await;
+                    if this
+                        .update_in(cx, |app, window, cx| {
+                            app.handle_sync_result(result, window, cx)
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_secs(interval_secs))
+                        .await;
+                } else {
+                    if this
+                        .update_in(cx, |app, _window, cx| {
+                            app.sync_error = None;
+                            app.sync_ok = false;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
                 }
             }
         })
@@ -390,6 +483,7 @@ impl ZephyrApp {
         let title = self.title_editor.read(cx).content().to_string();
         let body = self.body_editor.read(cx).content().to_string();
         if self.store.update_note(&id, &title, &body).is_ok() {
+            self.sync_pending = true;
             self.reload_notes(cx);
         }
     }
@@ -459,6 +553,7 @@ impl ZephyrApp {
                     let _ = self.store.set_note_notebook(&note.id, Some(&notebook_id));
                 }
                 self.selected_id = Some(note.id);
+                self.sync_pending = true;
                 self.reload_notes(cx);
                 self.load_current_note(window, cx);
                 if self.title_editor.read(cx).has_vim() {
@@ -482,6 +577,7 @@ impl ZephyrApp {
             eprintln!("zephyr: could not delete note: {error}");
             return;
         }
+        self.sync_pending = true;
         self.reload_notes(cx);
         self.selected_id = self.notes.first().map(|note| note.id.clone());
         self.load_current_note(window, cx);
@@ -517,6 +613,7 @@ impl ZephyrApp {
                 }
             }
             if self.store.set_note_tags(&id, &tags).is_ok() {
+                self.sync_pending = true;
                 self.refresh_current_meta(cx);
                 self.reload_notes(cx);
             }
@@ -543,6 +640,7 @@ impl ZephyrApp {
             .cloned()
             .collect();
         if self.store.set_note_tags(&id, &tags).is_ok() {
+            self.sync_pending = true;
             self.refresh_current_meta(cx);
             self.reload_notes(cx);
         }
@@ -557,6 +655,7 @@ impl ZephyrApp {
             .set_note_notebook(&id, notebook_id.as_deref())
             .is_ok()
         {
+            self.sync_pending = true;
             self.current_notebook_id = notebook_id;
             self.reload_notes(cx);
         }
@@ -629,6 +728,7 @@ impl ZephyrApp {
     fn delete_notebook(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.delete_notebook(id) {
             Ok(true) => {
+                self.sync_pending = true;
                 if self.selected_notebook.as_deref() == Some(id) {
                     self.selected_notebook = None;
                 }
@@ -690,6 +790,9 @@ impl ZephyrApp {
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = true;
+        let url = self.config.sync.server_url.clone();
+        self.server_editor
+            .update(cx, |editor, cx| editor.set_content(url, window, cx));
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -758,6 +861,49 @@ impl ZephyrApp {
         }
     }
 
+    fn handle_sync_result(
+        &mut self,
+        result: anyhow::Result<sync::SyncReport>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(report) => {
+                self.sync_ok = true;
+                self.sync_error = None;
+                self.sync_pending = self.store.has_dirty_notes().unwrap_or(false);
+                if report.applied > 0 {
+                    self.refresh_from_store(window, cx);
+                }
+                cx.notify();
+            }
+            Err(error) => {
+                self.sync_ok = false;
+                self.sync_error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_sync_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.sync.enabled = enabled;
+        self.config.save(&self.config_path);
+        self.sync_ok = false;
+        self.sync_error = None;
+        cx.notify();
+    }
+
+    fn apply_server_url(&mut self, cx: &mut Context<Self>) {
+        let raw = self.server_editor.read(cx).content().to_string();
+        let normalized = sync::normalize_server_url(&raw);
+        self.config.sync.server_url = normalized.clone();
+        self.config.sync.enabled = !normalized.is_empty();
+        self.config.save(&self.config_path);
+        self.sync_ok = false;
+        self.sync_error = None;
+        cx.notify();
+    }
+
     fn sync_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(revision) = self.store.external_revision() else {
             return;
@@ -766,6 +912,10 @@ impl ZephyrApp {
             return;
         }
         self.last_revision = revision;
+        self.refresh_from_store(window, cx);
+    }
+
+    fn refresh_from_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_notes(cx);
 
         let Some(id) = self.selected_id.clone() else {
@@ -905,6 +1055,44 @@ impl ZephyrApp {
 
     fn on_list_back(&mut self, _: &ListBack, window: &mut Window, cx: &mut Context<Self>) {
         self.on_focus_editor(&FocusEditor, window, cx);
+    }
+
+    fn sync_dot(&self, id: &'static str, p: &Palette) -> Option<AnyElement> {
+        if !self.config.sync.enabled {
+            return None;
+        }
+        let synced = self.sync_ok && !self.sync_pending;
+        let color: gpui::Hsla = if synced {
+            rgb(0x3fb950).into()
+        } else {
+            p.faint
+        };
+        Some(
+            div()
+                .id(id)
+                .flex_none()
+                .w(px(8.))
+                .h(px(8.))
+                .rounded_full()
+                .bg(color)
+                .into_any_element(),
+        )
+    }
+
+    fn sync_status_text(&self) -> String {
+        if !self.config.sync.enabled {
+            "off".to_owned()
+        } else if self.config.sync.server_url.trim().is_empty() {
+            "no server address".to_owned()
+        } else if self.sync_ok && !self.sync_pending {
+            "synced".to_owned()
+        } else if let Some(error) = &self.sync_error {
+            format!("not synced: {error}")
+        } else if self.sync_pending {
+            "not synced (pending changes)".to_owned()
+        } else {
+            "waiting to sync".to_owned()
+        }
     }
 
     fn render_sidebar(
@@ -1324,6 +1512,9 @@ impl ZephyrApp {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .when_some(self.sync_dot("sidebar-sync-dot", &p), |element, dot| {
+                                element.child(dot)
+                            })
                             .child(div().text_xs().text_color(p.faint).child(if vim_enabled {
                                 "vim on"
                             } else {
@@ -1663,7 +1854,16 @@ impl ZephyrApp {
                         .text_xs()
                         .text_color(p.muted)
                         .child(status_text.unwrap_or_default())
-                        .child(format!("{} notes", self.notes.len())),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when_some(self.sync_dot("status-sync-dot", &p), |element, dot| {
+                                    element.child(dot)
+                                })
+                                .child(format!("{} notes", self.notes.len())),
+                        ),
                 )
                 .into_any_element()
         };
@@ -1838,6 +2038,35 @@ impl ZephyrApp {
             );
         }
 
+        let mut sync_pills: Vec<AnyElement> = Vec::new();
+        for (label, enabled) in [("On", true), ("Off", false)] {
+            let active = self.config.sync.enabled == enabled;
+            sync_pills.push(
+                div()
+                    .id(format!("settings-sync-{}", label))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .bg(if active { p.selected } else { p.field })
+                    .text_color(if active { p.text } else { p.muted })
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(p.hover).text_color(p.text))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.set_sync_enabled(enabled, cx)
+                    }))
+                    .child(label)
+                    .into_any_element(),
+            );
+        }
+        let server_display = if self.config.sync.server_url.trim().is_empty() {
+            "not set".to_owned()
+        } else {
+            self.config.sync.server_url.clone()
+        };
+        let sync_hint = format!("Server: {} — {}", server_display, self.sync_status_text());
         let keys = self.config.keys.clone();
         let filter_hint = "Search filters: tag:work  notebook:work  date:today | week | month | year | YYYY-MM-DD  after:…  before:…";
         let nav_hint = format!(
@@ -1880,7 +2109,7 @@ impl ZephyrApp {
                     .bg(p.window)
                     .border_1()
                     .border_color(p.border)
-                    .on_mouse_down(MouseButton::Left, |_, _, _| {})
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex()
@@ -1911,6 +2140,58 @@ impl ZephyrApp {
                     .child(settings_section("Theme", &p, theme_pills))
                     .child(settings_section("Startup view", &p, view_pills))
                     .child(settings_section("Vim mode", &p, vim_pills))
+                    .child(settings_section("Sync", &p, sync_pills))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child("Server address (IP, hostname or URL)"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_md()
+                                            .bg(p.field)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .text_sm()
+                                            .line_height(px(24.))
+                                            .child(self.server_editor.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("apply-sync-server")
+                                            .flex_none()
+                                            .px_3()
+                                            .py_1()
+                                            .rounded_md()
+                                            .bg(p.accent)
+                                            .text_color(p.on_accent)
+                                            .text_sm()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.apply_server_url(cx)
+                                                },
+                                            ))
+                                            .child("Apply"),
+                                    ),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(p.muted).child(sync_hint))
                     .child(div().text_xs().text_color(p.muted).child(filter_hint))
                     .child(div().text_xs().text_color(p.muted).child(nav_hint))
                     .child(

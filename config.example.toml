@@ -10,6 +10,15 @@ theme = "light"   # "light", "dark", or a custom name from [themes.*]
 view = "editor"   # "editor", "split", or "preview"
 sidebar_width = 300.0   # notes list width in px (200-560)
 
+[sync]
+# Sync works with any reachable Zephyr server. Set this from the Settings
+# panel (Server address + Apply) or here. A bare IP/hostname like
+# "192.168.1.20" or "raspi" is normalised to "http://<host>:8787"; include a
+# port ("192.168.1.20:9000") or full URL to override.
+enabled = false
+server_url = ""
+interval_secs = 3                  # how often clients push/pull changes
+
 [vim]
 enabled = true
 

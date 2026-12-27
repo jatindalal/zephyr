@@ -68,3 +68,16 @@ pub fn preview(body: &str) -> String {
         text
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncNote {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub version: i64,
+    pub deleted_at: Option<i64>,
+    pub notebook: Option<String>,
+    pub tags: Vec<String>,
+}

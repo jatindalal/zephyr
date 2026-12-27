@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, FontStyle, FontWeight, HighlightStyle, IntoElement, ParentElement, SharedString,
-    StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
+    AnyElement, FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ParentElement,
+    SharedString, StrikethroughStyle, Styled, StyledText, TextRun, TextStyle, UnderlineStyle, div,
+    px,
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -659,6 +660,365 @@ fn render_block(block: &Block, palette: &Palette) -> AnyElement {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct EditorStyle {
+    color: Hsla,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    code: bool,
+    link: bool,
+    heading: bool,
+}
+
+impl EditorStyle {
+    fn new(color: Hsla) -> Self {
+        Self {
+            color,
+            bold: false,
+            italic: false,
+            strike: false,
+            code: false,
+            link: false,
+            heading: false,
+        }
+    }
+}
+
+pub fn highlight_markdown(text: &str, base: &TextStyle, palette: &Palette) -> Vec<TextRun> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let default = EditorStyle::new(base.color);
+    let mut spans: Vec<(std::ops::Range<usize>, EditorStyle)> = Vec::new();
+    let mut in_fence = false;
+    let mut offset = 0usize;
+
+    for raw_line in text.split_inclusive('\n') {
+        let line_start = offset;
+        let line_end = line_start + raw_line.len();
+        let content = raw_line.trim_end_matches('\n');
+        let content_end = line_start + content.len();
+        offset = line_end;
+        spans.push((line_start..line_end, default));
+        let trimmed = content.trim_start();
+        let indent = content.len() - trimmed.len();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            spans.push((
+                line_start + indent..content_end,
+                EditorStyle {
+                    color: palette.code_text,
+                    code: true,
+                    ..default
+                },
+            ));
+            continue;
+        }
+        if in_fence {
+            spans.push((
+                line_start..content_end,
+                EditorStyle {
+                    color: palette.code_text,
+                    code: true,
+                    ..default
+                },
+            ));
+            continue;
+        }
+        let compact: String = trimmed.chars().filter(|ch| !ch.is_whitespace()).collect();
+        if compact.len() >= 3 {
+            let first = compact.chars().next().unwrap_or(' ');
+            if matches!(first, '-' | '*' | '_') && compact.chars().all(|ch| ch == first) {
+                spans.push((
+                    line_start + indent..content_end,
+                    EditorStyle {
+                        color: palette.faint,
+                        ..default
+                    },
+                ));
+                continue;
+            }
+        }
+        let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+        if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+            let style = EditorStyle {
+                color: palette.accent,
+                bold: true,
+                heading: true,
+                ..default
+            };
+            spans.push((line_start + indent..line_start + indent + hashes, style));
+            spans.push((line_start + indent + hashes..content_end, style));
+            scan_inline(
+                text,
+                line_start + indent + hashes + 1,
+                content_end,
+                style,
+                palette,
+                &mut spans,
+            );
+            continue;
+        }
+        if trimmed.starts_with('>') {
+            let style = EditorStyle {
+                color: palette.muted,
+                italic: true,
+                ..default
+            };
+            spans.push((line_start + indent..content_end, style));
+            scan_inline(
+                text,
+                line_start + indent + 1,
+                content_end,
+                style,
+                palette,
+                &mut spans,
+            );
+            continue;
+        }
+        let marker_len = if trimmed.starts_with("- ")
+            || trimmed.starts_with("* ")
+            || trimmed.starts_with("+ ")
+        {
+            Some(2)
+        } else {
+            let digits = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).count();
+            if digits > 0 && trimmed[digits..].starts_with(". ") {
+                Some(digits + 2)
+            } else {
+                None
+            }
+        };
+        if let Some(marker_len) = marker_len {
+            let marker_start = line_start + indent;
+            spans.push((
+                marker_start..marker_start + marker_len,
+                EditorStyle {
+                    color: palette.accent,
+                    bold: true,
+                    ..default
+                },
+            ));
+            scan_inline(
+                text,
+                marker_start + marker_len,
+                content_end,
+                default,
+                palette,
+                &mut spans,
+            );
+            continue;
+        }
+        scan_inline(
+            text,
+            line_start + indent,
+            content_end,
+            default,
+            palette,
+            &mut spans,
+        );
+    }
+
+    let mut boundaries = vec![0, text.len()];
+    for (range, _) in &spans {
+        if range.start < range.end && range.end <= text.len() {
+            boundaries.push(range.start);
+            boundaries.push(range.end);
+        }
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let base_font = base.font();
+    let mut runs: Vec<TextRun> = Vec::new();
+    for pair in boundaries.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        if start == end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        let mut chosen = default;
+        for (range, style) in &spans {
+            if range.start <= start && end <= range.end {
+                chosen = *style;
+            }
+        }
+        let mut font = base_font.clone();
+        if chosen.bold || chosen.heading {
+            font.weight = FontWeight::BOLD;
+        }
+        if chosen.italic {
+            font.style = FontStyle::Italic;
+        }
+        let color = chosen.color;
+        let run = TextRun {
+            len: end - start,
+            font,
+            color,
+            background_color: chosen.code.then_some(palette.code_bg),
+            underline: chosen.link.then_some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: false,
+            }),
+            strikethrough: chosen.strike.then_some(StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(color),
+            }),
+        };
+        if let Some(last) = runs.last_mut()
+            && last.color == run.color
+            && last.font.family == run.font.family
+            && last.font.weight == run.font.weight
+            && last.font.style == run.font.style
+            && last.background_color == run.background_color
+            && last.underline == run.underline
+            && last.strikethrough == run.strikethrough
+        {
+            last.len += run.len;
+        } else {
+            runs.push(run);
+        }
+    }
+    runs
+}
+
+fn scan_inline(
+    text: &str,
+    start: usize,
+    end: usize,
+    base: EditorStyle,
+    palette: &Palette,
+    spans: &mut Vec<(std::ops::Range<usize>, EditorStyle)>,
+) {
+    if start >= end {
+        return;
+    }
+    let slice = &text[start..end];
+    let marker_color = palette.accent;
+    let mut index = 0usize;
+    while index < slice.len() {
+        let rest = &slice[index..];
+        let absolute = start + index;
+        if rest.starts_with('`')
+            && let Some(close) = rest[1..].find('`')
+        {
+            let span_end = absolute + 1 + close + 1;
+            spans.push((
+                absolute..span_end,
+                EditorStyle {
+                    color: palette.code_text,
+                    code: true,
+                    ..base
+                },
+            ));
+            index += 1 + close + 1;
+            continue;
+        }
+        if (rest.starts_with("**") || rest.starts_with("__"))
+            && let Some(close) = rest[2..].find(&rest[..2])
+        {
+            let span_end = absolute + 2 + close + 2;
+            let style = EditorStyle {
+                color: base.color,
+                bold: true,
+                ..base
+            };
+            spans.push((absolute..span_end, style));
+            let marker = EditorStyle {
+                color: marker_color,
+                ..style
+            };
+            spans.push((absolute..absolute + 2, marker));
+            spans.push((span_end - 2..span_end, marker));
+            index += 2 + close + 2;
+            continue;
+        }
+        if rest.starts_with("~~")
+            && let Some(close) = rest[2..].find("~~")
+        {
+            let span_end = absolute + 2 + close + 2;
+            spans.push((
+                absolute..span_end,
+                EditorStyle {
+                    color: base.color,
+                    strike: true,
+                    ..base
+                },
+            ));
+            let marker = EditorStyle {
+                color: palette.faint,
+                ..base
+            };
+            spans.push((absolute..absolute + 2, marker));
+            spans.push((span_end - 2..span_end, marker));
+            index += 2 + close + 2;
+            continue;
+        }
+        if (rest.starts_with("***") || rest.starts_with("___"))
+            && let Some(close) = rest[3..].find(&rest[..3])
+        {
+            let span_end = absolute + 3 + close + 3;
+            let style = EditorStyle {
+                color: base.color,
+                bold: true,
+                italic: true,
+                ..base
+            };
+            spans.push((absolute..span_end, style));
+            let marker = EditorStyle {
+                color: marker_color,
+                ..style
+            };
+            spans.push((absolute..absolute + 3, marker));
+            spans.push((span_end - 3..span_end, marker));
+            index += 3 + close + 3;
+            continue;
+        }
+        if rest.starts_with('*') || rest.starts_with('_') {
+            let marker_char = rest.chars().next().unwrap_or('*');
+            if let Some(close) = rest[1..].find(marker_char) {
+                let span_end = absolute + 1 + close + 1;
+                let style = EditorStyle {
+                    color: base.color,
+                    italic: true,
+                    ..base
+                };
+                spans.push((absolute..span_end, style));
+                let marker = EditorStyle {
+                    color: marker_color,
+                    ..style
+                };
+                spans.push((absolute..absolute + 1, marker));
+                spans.push((span_end - 1..span_end, marker));
+                index += 1 + close + 1;
+                continue;
+            }
+        }
+        if rest.starts_with('[')
+            && let Some(label_close) = rest.find("](")
+            && let Some(url_close) = rest[label_close + 2..].find(')')
+        {
+            let span_end = absolute + label_close + 2 + url_close + 1;
+            spans.push((
+                absolute..span_end,
+                EditorStyle {
+                    color: palette.link,
+                    link: true,
+                    ..base
+                },
+            ));
+            index += label_close + 2 + url_close + 1;
+            continue;
+        }
+        index += rest.chars().next().map(char::len_utf8).unwrap_or(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,6 +1092,29 @@ mod tests {
                 assert_eq!(text_of(&rows[0][1]), "2");
             }
             other => panic!("unexpected block: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn editor_highlight_runs_cover_text_with_markdown_styles() {
+        let palette = Palette::light();
+        let base = TextStyle::default();
+        let source = "# Title\n\nSome **bold** and `code` and [link](https://example.com)\n\n```rust\nfn main() {}\n```\n- item\n";
+        let runs = highlight_markdown(source, &base, &palette);
+        assert!(!runs.is_empty());
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), source.len());
+        assert!(runs.iter().any(|run| run.font.weight == FontWeight::BOLD));
+        assert!(runs.iter().any(|run| run.color == palette.accent));
+        assert!(
+            runs.iter().any(|run| run.color == palette.code_text
+                && run.background_color == Some(palette.code_bg))
+        );
+        assert!(
+            runs.iter()
+                .any(|run| run.color == palette.link && run.underline.is_some())
+        );
+        for run in &runs {
+            assert!(run.len > 0);
         }
     }
 

@@ -7,9 +7,9 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
-use crate::note::{Note, NoteFilter, NoteSummary, Notebook, Tag, preview};
+use crate::note::{Note, NoteFilter, NoteSummary, Notebook, SyncNote, Tag, preview};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE notebooks (
@@ -24,11 +24,25 @@ CREATE TABLE notes (
     body TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    notebook_id TEXT REFERENCES notebooks(id) ON DELETE SET NULL
+    notebook_id TEXT REFERENCES notebooks(id) ON DELETE SET NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    deleted_at INTEGER,
+    dirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX notes_updated_at ON notes (updated_at DESC);
 CREATE INDEX notes_notebook ON notes (notebook_id);
+
+CREATE TABLE sync_log (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id TEXT NOT NULL
+);
+
+CREATE TABLE sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    cursor INTEGER NOT NULL DEFAULT 0,
+    device_id TEXT NOT NULL
+);
 
 CREATE TABLE tags (
     id TEXT PRIMARY KEY,
@@ -91,6 +105,23 @@ CREATE TABLE note_tags (
 CREATE INDEX note_tags_tag ON note_tags (tag_id);
 ";
 
+const MIGRATION_V3: &str = "
+ALTER TABLE notes ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE notes ADD COLUMN deleted_at INTEGER;
+ALTER TABLE notes ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE sync_log (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id TEXT NOT NULL
+);
+
+CREATE TABLE sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    cursor INTEGER NOT NULL DEFAULT 0,
+    device_id TEXT NOT NULL
+);
+";
+
 pub struct Store {
     conn: Connection,
 }
@@ -132,15 +163,29 @@ impl Store {
             match version {
                 0 => {
                     self.conn.execute_batch(SCHEMA)?;
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO sync_state (id, cursor, device_id)
+                         VALUES (1, 0, ?1)",
+                        params![Uuid::new_v4().to_string()],
+                    )?;
                     self.conn
                         .pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 }
                 1 => {
                     self.conn.execute_batch(MIGRATION_V2)?;
+                    self.conn.pragma_update(None, "user_version", 2)?;
+                }
+                2 => {
+                    self.conn.execute_batch(MIGRATION_V3)?;
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO sync_state (id, cursor, device_id)
+                         VALUES (1, 0, ?1)",
+                        params![Uuid::new_v4().to_string()],
+                    )?;
                     self.conn
                         .pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 }
-                2 => return Ok(()),
+                3 => return Ok(()),
                 newer => return Err(Error::UnsupportedSchema(newer)),
             }
         }
@@ -160,7 +205,7 @@ impl Store {
     pub fn query_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>> {
         let mut sql =
             String::from("SELECT n.id, n.title, n.body, n.updated_at, n.notebook_id FROM notes n");
-        let mut conditions: Vec<String> = Vec::new();
+        let mut conditions: Vec<String> = vec!["n.deleted_at IS NULL".to_owned()];
         let mut values: Vec<Value> = Vec::new();
         let mut ranked = false;
 
@@ -200,10 +245,8 @@ impl Store {
             conditions.push("n.updated_at < ?".to_owned());
             values.push(Value::Integer(before));
         }
-        if !conditions.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&conditions.join(" AND "));
-        }
+        sql.push_str(" WHERE ");
+        sql.push_str(&conditions.join(" AND "));
         sql.push_str(if ranked {
             " ORDER BY bm25(notes_fts), n.updated_at DESC, n.rowid DESC"
         } else {
@@ -243,7 +286,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id, title, body, created_at, updated_at, notebook_id
-                 FROM notes WHERE id = ?1",
+                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |row| {
                     Ok(Note {
@@ -276,8 +319,8 @@ impl Store {
             tags: Vec::new(),
         };
         self.conn.execute(
-            "INSERT INTO notes (id, title, body, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO notes (id, title, body, created_at, updated_at, version, dirty)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, 1)",
             params![
                 note.id,
                 note.title,
@@ -295,7 +338,9 @@ impl Store {
             .ok_or_else(|| Error::NotFound(id.to_owned()))?;
         let updated_at = now().max(existing.updated_at);
         let changed = self.conn.execute(
-            "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
+            "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4,
+                    version = version + 1, dirty = 1
+             WHERE id = ?1 AND deleted_at IS NULL",
             params![id, title, body, updated_at],
         )?;
         if changed == 0 {
@@ -306,21 +351,29 @@ impl Store {
     }
 
     pub fn delete_note(&self, id: &str) -> Result<bool> {
-        let changed = self
-            .conn
-            .execute("DELETE FROM notes WHERE id = ?1", params![id])?;
-        if changed > 0 {
-            self.conn.execute(
-                "DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM note_tags)",
-                [],
-            )?;
+        if self.get_note(id)?.is_none() {
+            return Ok(false);
         }
-        Ok(changed > 0)
+        self.conn
+            .execute("DELETE FROM note_tags WHERE note_id = ?1", params![id])?;
+        self.conn.execute(
+            "DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM note_tags)",
+            [],
+        )?;
+        self.conn.execute(
+            "UPDATE notes SET deleted_at = ?2, updated_at = MAX(updated_at, ?2),
+                    version = version + 1, dirty = 1, notebook_id = NULL
+             WHERE id = ?1",
+            params![id, now()],
+        )?;
+        Ok(true)
     }
 
     pub fn set_note_notebook(&self, note_id: &str, notebook_id: Option<&str>) -> Result<()> {
         let changed = self.conn.execute(
-            "UPDATE notes SET notebook_id = ?2, updated_at = MAX(updated_at, ?3) WHERE id = ?1",
+            "UPDATE notes SET notebook_id = ?2, updated_at = MAX(updated_at, ?3),
+                    version = version + 1, dirty = 1
+             WHERE id = ?1 AND deleted_at IS NULL",
             params![note_id, notebook_id, now()],
         )?;
         if changed == 0 {
@@ -380,7 +433,9 @@ impl Store {
             [],
         )?;
         self.conn.execute(
-            "UPDATE notes SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
+            "UPDATE notes SET updated_at = MAX(updated_at, ?2),
+                    version = version + 1, dirty = 1
+             WHERE id = ?1 AND deleted_at IS NULL",
             params![note_id, now()],
         )?;
         Ok(())
@@ -389,7 +444,7 @@ impl Store {
     pub fn list_notebooks(&self) -> Result<Vec<Notebook>> {
         let mut statement = self.conn.prepare(
             "SELECT b.id, b.name, b.created_at,
-                    (SELECT COUNT(*) FROM notes n WHERE n.notebook_id = b.id)
+                    (SELECT COUNT(*) FROM notes n WHERE n.notebook_id = b.id AND n.deleted_at IS NULL)
              FROM notebooks b
              ORDER BY b.name COLLATE NOCASE",
         )?;
@@ -409,7 +464,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT b.id, b.name, b.created_at,
-                        (SELECT COUNT(*) FROM notes n WHERE n.notebook_id = b.id)
+                        (SELECT COUNT(*) FROM notes n WHERE n.notebook_id = b.id AND n.deleted_at IS NULL)
                  FROM notebooks b WHERE b.name = ?1 COLLATE NOCASE",
                 params![name.trim()],
                 |row| {
@@ -451,6 +506,12 @@ impl Store {
     }
 
     pub fn delete_notebook(&self, id: &str) -> Result<bool> {
+        self.conn.execute(
+            "UPDATE notes SET notebook_id = NULL, version = version + 1, dirty = 1,
+                    updated_at = MAX(updated_at, ?2)
+             WHERE notebook_id = ?1",
+            params![id, now()],
+        )?;
         let changed = self
             .conn
             .execute("DELETE FROM notebooks WHERE id = ?1", params![id])?;
@@ -459,9 +520,10 @@ impl Store {
 
     pub fn list_tags(&self) -> Result<Vec<Tag>> {
         let mut statement = self.conn.prepare(
-            "SELECT t.id, t.name, COUNT(nt.note_id)
+            "SELECT t.id, t.name, COUNT(n.id)
              FROM tags t
              LEFT JOIN note_tags nt ON nt.tag_id = t.id
+             LEFT JOIN notes n ON n.id = nt.note_id AND n.deleted_at IS NULL
              GROUP BY t.id
              ORDER BY t.name COLLATE NOCASE",
         )?;
@@ -503,6 +565,266 @@ impl Store {
             map.entry(note_id).or_default().push(name);
         }
         Ok(map)
+    }
+
+    pub fn sync_cursor(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT cursor FROM sync_state WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .map_err(Error::from)
+    }
+
+    pub fn set_sync_cursor(&self, cursor: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sync_state (id, cursor, device_id) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET cursor = excluded.cursor",
+            params![cursor, Uuid::new_v4().to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn device_id(&self) -> Result<String> {
+        self.conn
+            .query_row("SELECT device_id FROM sync_state WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .map_err(Error::from)
+    }
+
+    pub fn has_dirty_notes(&self) -> Result<bool> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM notes WHERE dirty = 1", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(count > 0)
+    }
+
+    pub fn dirty_sync_notes(&self) -> Result<Vec<SyncNote>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM notes WHERE dirty = 1 ORDER BY updated_at")?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut notes = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(note) = self.sync_note(&id)? {
+                notes.push(note);
+            }
+        }
+        Ok(notes)
+    }
+
+    pub fn sync_note(&self, id: &str) -> Result<Option<SyncNote>> {
+        let raw = self
+            .conn
+            .query_row(
+                "SELECT n.id, n.title, n.body, n.created_at, n.updated_at,
+                        n.version, n.deleted_at, b.name, n.dirty
+                 FROM notes n
+                 LEFT JOIN notebooks b ON b.id = n.notebook_id
+                 WHERE n.id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        SyncNote {
+                            id: row.get(0)?,
+                            title: row.get(1)?,
+                            body: row.get(2)?,
+                            created_at: row.get(3)?,
+                            updated_at: row.get(4)?,
+                            version: row.get(5)?,
+                            deleted_at: row.get(6)?,
+                            notebook: row.get(7)?,
+                            tags: Vec::new(),
+                        },
+                        row.get::<_, i64>(8)? != 0,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(raw.map(|(mut note, _dirty)| {
+            if note.deleted_at.is_some() {
+                note.tags = Vec::new();
+            } else {
+                note.tags = self.tags_for_note(&note.id).unwrap_or_default();
+            }
+            note
+        }))
+    }
+
+    pub fn sync_changes_since(&self, cursor: i64) -> Result<(i64, Vec<SyncNote>)> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT seq, note_id FROM sync_log WHERE seq > ?1 ORDER BY seq")?;
+        let rows = statement.query_map(params![cursor], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut new_cursor = cursor;
+        let mut changes = Vec::new();
+        for row in rows {
+            let (seq, note_id) = row?;
+            if seq > new_cursor {
+                new_cursor = seq;
+            }
+            if let Some(note) = self.sync_note(&note_id)? {
+                changes.push(note);
+            }
+        }
+        Ok((new_cursor, changes))
+    }
+
+    pub fn record_sync_change(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("INSERT INTO sync_log (note_id) VALUES (?1)", params![id])?;
+        Ok(())
+    }
+
+    fn clean_tags_and_note_tags(&self, note_id: &str, tags: &[String]) -> Result<()> {
+        let mut cleaned: Vec<String> = Vec::new();
+        for raw in tags {
+            let name = raw.trim().trim_start_matches('#').trim();
+            if name.is_empty() {
+                continue;
+            }
+            if cleaned
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            cleaned.push(name.to_owned());
+        }
+        self.conn
+            .execute("DELETE FROM note_tags WHERE note_id = ?1", params![note_id])?;
+        for name in &cleaned {
+            let tag_id = match self
+                .conn
+                .query_row(
+                    "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",
+                    params![name],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                Some(id) => id,
+                None => {
+                    let id = Uuid::new_v4().to_string();
+                    self.conn.execute(
+                        "INSERT INTO tags (id, name) VALUES (?1, ?2)",
+                        params![id, name],
+                    )?;
+                    id
+                }
+            };
+            self.conn.execute(
+                "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+                params![note_id, tag_id],
+            )?;
+        }
+        self.conn.execute(
+            "DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM note_tags)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn write_sync_note(&self, record: &SyncNote, dirty: bool) -> Result<()> {
+        let notebook_id = match record
+            .notebook
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => Some(self.create_notebook(name)?.id),
+            None => None,
+        };
+        self.conn.execute(
+            "INSERT INTO notes (id, title, body, created_at, updated_at, notebook_id,
+                                version, deleted_at, dirty)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                body = excluded.body,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                notebook_id = excluded.notebook_id,
+                version = excluded.version,
+                deleted_at = excluded.deleted_at,
+                dirty = excluded.dirty",
+            params![
+                record.id,
+                record.title,
+                record.body,
+                record.created_at,
+                record.updated_at,
+                notebook_id,
+                record.version,
+                record.deleted_at,
+                if dirty { 1 } else { 0 }
+            ],
+        )?;
+        if record.deleted_at.is_some() {
+            self.clean_tags_and_note_tags(&record.id, &[])?;
+        } else {
+            self.clean_tags_and_note_tags(&record.id, &record.tags)?;
+        }
+        Ok(())
+    }
+
+    /// Applies a synced note on a client: incoming wins only when its
+    /// (version, updated_at) is newer than the local record, or when equal
+    /// (which clears the local dirty flag).
+    pub fn apply_sync_note(&self, incoming: &SyncNote) -> Result<bool> {
+        let local = self.sync_note(&incoming.id)?;
+        match local {
+            None => {
+                self.write_sync_note(incoming, false)?;
+                Ok(true)
+            }
+            Some(local) => {
+                let accept = incoming.version > local.version
+                    || (incoming.version == local.version
+                        && incoming.updated_at > local.updated_at);
+                if accept {
+                    self.write_sync_note(incoming, false)?;
+                    Ok(true)
+                } else if incoming.version == local.version
+                    && incoming.updated_at == local.updated_at
+                {
+                    self.conn.execute(
+                        "UPDATE notes SET dirty = 0 WHERE id = ?1",
+                        params![incoming.id],
+                    )?;
+                    Ok(false)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+    }
+
+    /// Applies an incoming sync note on the server. Returns the resulting
+    /// current record and whether it was accepted (written) by this call.
+    pub fn merge_sync_note(&self, incoming: &SyncNote) -> Result<(SyncNote, bool)> {
+        let local = self.sync_note(&incoming.id)?;
+        let accept = match &local {
+            None => true,
+            Some(local) => {
+                incoming.version > local.version
+                    || (incoming.version == local.version && incoming.updated_at > local.updated_at)
+            }
+        };
+        if accept {
+            self.write_sync_note(incoming, false)?;
+            self.record_sync_change(&incoming.id)?;
+        }
+        let current = self
+            .sync_note(&incoming.id)?
+            .unwrap_or_else(|| incoming.clone());
+        Ok((current, accept))
     }
 
     /// Changes whenever another connection (for example the MCP server) commits a write.
@@ -827,6 +1149,111 @@ mod tests {
             store.get_note("old-1").unwrap().unwrap().tags,
             vec!["legacy"]
         );
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn soft_delete_leaves_tombstone_and_hides_note() {
+        let store = Store::open_in_memory().unwrap();
+        let note = store.create_note("Doomed", "searchable words").unwrap();
+        store.set_note_tags(&note.id, &["temp".into()]).unwrap();
+        assert!(store.delete_note(&note.id).unwrap());
+        assert_eq!(store.get_note(&note.id).unwrap(), None);
+        assert!(store.list_notes().unwrap().is_empty());
+        assert!(store.search_notes("searchable").unwrap().is_empty());
+        assert!(store.list_tags().unwrap().is_empty());
+        let tombstone = store.sync_note(&note.id).unwrap().unwrap();
+        assert!(tombstone.deleted_at.is_some());
+        assert_eq!(tombstone.version, 3);
+        assert!(store.dirty_sync_notes().unwrap().len() == 1);
+        assert!(!store.delete_note(&note.id).unwrap());
+    }
+
+    #[test]
+    fn sync_merges_by_version_and_timestamp_and_logs_changes() {
+        let server = Store::open_in_memory().unwrap();
+        let client = Store::open_in_memory().unwrap();
+        let note = client.create_note("Local", "first").unwrap();
+        let mut outgoing = client.dirty_sync_notes().unwrap();
+        assert_eq!(outgoing.len(), 1);
+
+        let (merged, accepted) = server.merge_sync_note(&outgoing[0]).unwrap();
+        assert!(accepted);
+        assert_eq!(merged.version, 1);
+        let (cursor, changes) = server.sync_changes_since(0).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(cursor > 0);
+
+        // Client applies the server echo, clearing the dirty flag.
+        for change in &changes {
+            client.apply_sync_note(change).unwrap();
+        }
+        assert!(!client.has_dirty_notes().unwrap());
+        client.set_sync_cursor(cursor).unwrap();
+        assert_eq!(client.sync_cursor().unwrap(), cursor);
+
+        // A stale edit (same version, older timestamp) is rejected; the server
+        // returns its newer record.
+        let mut stale = outgoing.remove(0);
+        stale.version = 1;
+        stale.updated_at -= 100;
+        stale.title = "Stale".into();
+        let (result, accepted) = server.merge_sync_note(&stale).unwrap();
+        assert!(!accepted);
+        assert_eq!(result.title, "Local");
+
+        // A newer edit from another client is accepted and logged.
+        let mut newer = stale.clone();
+        newer.version = 2;
+        newer.updated_at += 100;
+        newer.title = "Newer".into();
+        let (result, accepted) = server.merge_sync_note(&newer).unwrap();
+        assert!(accepted);
+        assert_eq!(result.title, "Newer");
+        let (_, changes) = server.sync_changes_since(cursor).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].title, "Newer");
+
+        // Applying the newer remote record overwrites the local copy.
+        client.apply_sync_note(&changes[0]).unwrap();
+        assert_eq!(client.get_note(&note.id).unwrap().unwrap().title, "Newer");
+        assert_eq!(client.sync_note(&note.id).unwrap().unwrap().version, 2);
+    }
+
+    #[test]
+    fn migrates_version_two_database() {
+        let dir = std::env::temp_dir().join(format!("zephyr-test-v2-{}", Uuid::new_v4()));
+        let path = dir.join("notes.db");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notebooks (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, created_at INTEGER NOT NULL);
+                CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, notebook_id TEXT REFERENCES notebooks(id) ON DELETE SET NULL);
+                CREATE INDEX notes_updated_at ON notes (updated_at DESC);
+                CREATE INDEX notes_notebook ON notes (notebook_id);
+                CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE);
+                CREATE TABLE note_tags (note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE, tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY (note_id, tag_id));
+                CREATE INDEX note_tags_tag ON note_tags (tag_id);
+                CREATE VIRTUAL TABLE notes_fts USING fts5(title, body, content = 'notes', content_rowid = 'rowid');
+                CREATE TRIGGER notes_after_insert AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, title, body) VALUES (new.rowid, new.title, new.body); END;
+                CREATE TRIGGER notes_after_delete AFTER DELETE ON notes BEGIN INSERT INTO notes_fts (notes_fts, rowid, title, body) VALUES ('delete', old.rowid, old.title, old.body); END;
+                CREATE TRIGGER notes_after_update AFTER UPDATE ON notes BEGIN INSERT INTO notes_fts (notes_fts, rowid, title, body) VALUES ('delete', old.rowid, old.title, old.body); INSERT INTO notes_fts (rowid, title, body) VALUES (new.rowid, new.title, new.body); END;
+                INSERT INTO notes (id, title, body, created_at, updated_at) VALUES ('v2-note', 'V2', 'kept', 1, 1);
+                PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let note = store.get_note("v2-note").unwrap().unwrap();
+        assert_eq!(note.title, "V2");
+        let record = store.sync_note("v2-note").unwrap().unwrap();
+        assert_eq!(record.version, 1);
+        assert!(record.deleted_at.is_none());
+        assert!(!store.device_id().unwrap().is_empty());
+        store.record_sync_change("v2-note").unwrap();
+        assert_eq!(store.sync_changes_since(0).unwrap().1.len(), 1);
+        assert!(!store.has_dirty_notes().unwrap());
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

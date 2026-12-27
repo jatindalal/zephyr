@@ -41,6 +41,7 @@ pub struct Config {
     pub keys: KeysConfig,
     pub themes: BTreeMap<String, ThemeOverrides>,
     pub sidebar_width: f32,
+    pub sync: SyncConfig,
 }
 
 impl Default for Config {
@@ -52,6 +53,25 @@ impl Default for Config {
             keys: KeysConfig::default(),
             themes: BTreeMap::new(),
             sidebar_width: 300.0,
+            sync: SyncConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SyncConfig {
+    pub enabled: bool,
+    pub server_url: String,
+    pub interval_secs: u64,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: String::new(),
+            interval_secs: 3,
         }
     }
 }
@@ -287,6 +307,8 @@ accent = "#88aaff"
         config.vim.enabled = false;
         config.vim.keys.insert("insert".to_owned(), "a".to_owned());
         config.keys.new_note = "secondary-m".to_owned();
+        config.sync.server_url = "http://pi.local:9000".to_owned();
+        config.sync.interval_secs = 10;
         config.themes.insert(
             "ocean".to_owned(),
             ThemeOverrides {
@@ -303,6 +325,8 @@ accent = "#88aaff"
         assert_eq!(loaded.vim.keys.get("insert").unwrap(), "a");
         assert_eq!(loaded.keys.new_note, "secondary-m");
         assert_eq!(loaded.sidebar_width, 360.0);
+        assert_eq!(loaded.sync.server_url, "http://pi.local:9000");
+        assert_eq!(loaded.sync.interval_secs, 10);
         assert_eq!(
             loaded.themes.get("ocean").unwrap().accent.as_deref(),
             Some("#3399ff")

@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod markdown;
+mod sync;
 mod text_editor;
 mod theme;
 
@@ -154,7 +155,7 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    cx.new(|cx| ZephyrApp::new(store, config, config_path, window, cx))
+                    cx.new(|cx| ZephyrApp::new(store, config, config_path, db_path, window, cx))
                 },
             )
             .detach_and_log_err(cx);

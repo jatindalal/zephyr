@@ -35,3 +35,13 @@ A notes app that feels like a breeze
 - there should be a settings button near theme light or vim: on to go change settings
 - the notes list view should be resizable
 - the view should be responsive, if the width is too low, maybe move to mobile ui or something similar
+
+## Comments after ae91b89754461b6e59b3bb19dea1ff67607b9f27
+- need syntax highlighting in the  editor for raw markdown
+- i have a raspberry pi, and it is guaranteed that any device that i will run this notes app will be able to 
+  connect to it and can ping it using `ping raspi`, using tailscale
+- i want the pi to host a server that will help in syncing the notes between the instances
+- the clients will have a small icon that will tell if the notes are synced or not, if it is green, the notes are synced
+  and grey for not (icon should be subtle and out of the way of the user)
+- i think would be helpful is to have a web app instead of a mobile app, make it good so that i can just use safari
+  and don't have to deal with mobile deployment

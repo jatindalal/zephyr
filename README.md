@@ -10,6 +10,8 @@ notes.
 - Full-text search (SQLite FTS5) across titles and bodies.
 - Markdown preview rendered natively in GPUI, with three view modes: editor,
   half-split editor + preview, and preview only.
+- Raw-markdown syntax highlighting in the editor (headings, emphasis, code
+  spans/blocks, links, lists, quotes and rules).
 - Notebooks and tags: organise notes into notebooks, tag them, filter the list
   by notebook, tag and search query, and assign both from the editor header.
 - Search qualifiers for tags, notebooks and dates (`tag:`, `notebook:`,
@@ -18,8 +20,15 @@ notes.
   keyboard navigation for the note list and panes (`ctrl-h/j/k/l`).
 - Light and dark built-in themes, plus custom themes defined in the config
   file. Toggle themes at runtime from the sidebar footer or with a shortcut.
-- Settings panel for theme, startup view and vim mode; changes are saved to
-  the config file.
+- Settings panel for theme, startup view, vim mode and sync; changes are
+  saved to the config file.
+- Multi-device sync through a self-hosted `zephyr-server` on any machine or
+  IP address (LAN, Tailscale, VPN, VPS): local-first notes with background
+  push/pull, tombstones for deletes and a subtle green/grey sync dot in the
+  app. Configure the server address right in the Settings panel.
+- Embedded web app served by `zephyr-server` at `/` — a responsive
+  Safari-friendly notes editor with markdown preview, notebooks, tags, search
+  and filters, so no mobile app deployment is needed.
 - Resizable notes list (drag the divider; width is remembered) and a
   responsive layout that switches to a single-pane mobile-style view on
   narrow windows.
@@ -36,8 +45,10 @@ crates/
   zephyr-core/   SQLite store, note model, search, notebooks, tags. No UI deps.
   zephyr-app/    GPUI desktop app. Binary: zephyr
   zephyr-mcp/    MCP stdio server. Binary: zephyr-mcp
+  zephyr-server/ Sync server + embedded web app. Binary: zephyr-server
 docs/
   SYNC_AND_MOBILE.md   Notes on sync ideas and mobile support.
+  SYNC_SERVER.md       Sync server + web app guide (any server/IP; Raspberry Pi example).
 config.example.toml    Every configuration option with defaults.
 ```
 
@@ -60,6 +71,7 @@ needed.
 ```sh
 cargo run -p zephyr-app        # desktop app -> target/debug/zephyr
 cargo run -p zephyr-mcp        # MCP server -> target/debug/zephyr-mcp
+cargo run -p zephyr-server     # sync server + web app (default 0.0.0.0:8787)
 cargo test --workspace
 ```
 
@@ -223,6 +235,51 @@ search words:
 | `before:` | `before:2026-12-24` | Notes updated before a date or rolling point. |
 
 `secondary-r` opens a random note from the current list.
+
+## Sync server and web app
+
+`zephyr-server` is a small self-hosted sync + web server you can run on any
+machine that the other devices can reach by IP address or hostname — a
+Raspberry Pi over Tailscale, a home server on the LAN, a VPS, or localhost.
+Clients connect to whatever address you configure; nothing is tied to a
+particular hostname.
+
+- **Server:** stores the authoritative note history in SQLite, exposes
+  `/api/sync` for desktop clients plus REST endpoints for notes, notebooks and
+  tags, and serves a responsive web app at `/` that works in Safari (add it to
+  the home screen on iPhone/iPad if desired).
+- **Clients:** every local change bumps the note's `version`, marks it dirty,
+  and is pushed in the background every `interval_secs` (default 3s).
+  Conflicts are resolved last-writer-wins per note using `(version,
+  updated_at)`, with tombstones syncing deletes. Notebooks travel as names
+  and tags as names alongside each note.
+- **Configuring the server:** open **Settings → Sync**, type the server
+  address (IP, hostname or URL) and press **Apply** (or Enter). A bare IP or
+  hostname such as `192.168.1.20`, `10.0.0.5` or `raspi` is normalised to
+  `http://<host>:8787`; include a port (`192.168.1.20:9000`) or a full URL
+  (`http://host:8787`, `https://notes.example.com`) to override. This is
+  saved to `config.toml` under `[sync]`, where sync can also be toggled
+  on/off. An empty address disables syncing.
+- **Sync indicator:** a small dot in the sidebar footer (and in the editor
+  status bar) is green when all local changes are synced and the last sync
+  succeeded, grey otherwise (pending changes or server unreachable). Hidden
+  while sync is off.
+- **Web app:** edit notes, search/filter by notebook or tag, switch between
+  Edit / Split / Preview markdown views, create notebooks and delete notes
+  directly from Safari at `http://<server-address>/`. Changes made in the
+  browser are pushed to desktop clients on their next sync, and vice versa.
+
+Configuration (`config.toml`):
+
+```toml
+[sync]
+enabled = true
+server_url = "192.168.1.20"   # normalised to http://192.168.1.20:8787
+interval_secs = 3
+```
+
+Deployment steps (including a systemd unit and a Raspberry Pi / Tailscale
+example) are in [docs/SYNC_SERVER.md](docs/SYNC_SERVER.md).
 
 ## MCP server
 

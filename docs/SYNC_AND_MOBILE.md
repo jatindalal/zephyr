@@ -1,8 +1,11 @@
 # Sync and mobile support: discussion notes
 
 This document captures the starting point and the options for multi-platform
-sync and mobile support. None of it is implemented yet; it exists so the
-choices can be made deliberately.
+sync and mobile support. Option B (sync server with a change log) is now
+implemented as `zephyr-server` with an embedded Safari-friendly web app used
+instead of a mobile app — see `docs/SYNC_SERVER.md` for the deployed setup.
+The rest of this document remains the design rationale and future options
+(CRDTs, E2E encryption, native mobile shells).
 
 ## Where the app stands today
 
